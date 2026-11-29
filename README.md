@@ -11,31 +11,141 @@ wdrożenia produkcyjnego (m.in. brak autoryzacji).
 - Docker Engine z Docker Compose v2, wolne porty 55432 (baza) i 3000 (API).
 - Dostęp do registry.npmjs.org, binaries.prisma.sh i rejestru Docker.
 
-## Uruchomienie od zera
+## Pobranie projektu i przełączenie na gałąź PR #1
 
-W terminalu, z katalogu projektu:
+Polecenia działają w PowerShellu oraz w terminalu Linuxa i macOS.
+Jeśli masz już klon, przejdź do jego katalogu i zacznij od `git fetch`.
 
-```sh
+```text
 git clone https://github.com/patryk-czarnecki/business-automation-lab-01.git
 cd business-automation-lab-01
-# Jeśli używasz nvm:
-nvm install
-nvm use
+git fetch origin fix/a09-a10-tests-setup
+git switch -c fix/a09-a10-tests-setup FETCH_HEAD
+```
+
+Przed scaleniem PR #1 pracuj na tej gałęzi. Jeśli istnieje już lokalnie,
+po `git fetch` użyj `git switch fix/a09-a10-tests-setup` i
+`git merge --ff-only FETCH_HEAD`, aby pobrać aktualizacje gałęzi bez tworzenia
+commita scalającego. Stan sprawdzisz poleceniem `git status --short --branch`.
+
+## Sprawdzenie bazy przed migracją
+
+**Przed uruchomieniem migracji sprawdź docelową bazę.** Przejrzyj istniejący
+`.env` i wartości `DATABASE_URL` oraz `SHADOW_DATABASE_URL` w swojej powłoce.
+Zmienne ustawione w środowisku mają pierwszeństwo przed wartościami z `.env`.
+Dla standardowej konfiguracji `DATABASE_URL` powinien wskazywać na lokalną bazę
+`business_lab` pod adresem `127.0.0.1:55432`, zgodnie z `.env.example`.
+W razie rozbieżności zatrzymaj się i popraw ustawienia przed migracją.
+Jeśli używasz `db:dev` z ręcznie ustawionym `SHADOW_DATABASE_URL`, sprawdź,
+czy wskazuje na odrębną, pustą bazę lokalną. Nie uruchamiaj migracji na bazie
+produkcyjnej ani na bazie zawierającej ważne dane.
+
+## Uruchomienie na Windows (PowerShell)
+
+W katalogu projektu sprawdź wersje i ścieżkę do Node.js.
+
+```powershell
+Get-Content .nvmrc
+Get-Command node.exe -ErrorAction SilentlyContinue
+node --version
+npm.cmd --version
+```
+
+Projekt wymaga Node.js od **24.22.1** do wersji poniżej 25 oraz npm 11.
+Jeśli Node.js brakuje albo wersja jest poza tym zakresem, pobierz oficjalny
+instalator Windows (.msi) dla wersji wskazanej w `.nvmrc` i uruchom go.
+Potem otwórz nowe okno PowerShell i ponownie sprawdź wersje. Jeśli nadal
+wyświetla się stara wersja, sprawdź ścieżkę poleceniem `Get-Command node.exe -All`.
+Polecenia poniżej używają `npm.cmd`, który działa także przy blokadzie skryptów
+PowerShell obejmującej `npm.ps1`. [Oficjalne wydania Node.js](https://nodejs.org/en/download/archive)
+
+Uruchom Docker Desktop z kontenerami linuksowymi i poczekaj na gotowość
+silnika. Następnie uruchom PostgreSQL przez Docker Compose.
+
+```powershell
+docker info
+docker compose version
+npm.cmd ci
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
+npm.cmd run db:up
+docker compose ps
+```
+
+Przed migracją przejrzyj wartości lokalnie. Mogą zawierać hasła.
+
+```powershell
+Get-Content -LiteralPath .env
+$env:DATABASE_URL
+$env:SHADOW_DATABASE_URL
+```
+
+Po potwierdzeniu adresu bazy wykonaj migrację i uruchom API.
+
+```powershell
+npm.cmd run prisma:generate
+npm.cmd run db:migrate
+npm.cmd run db:status
+npm.cmd start
+```
+
+W drugim oknie PowerShell sprawdź API. Użyj ID zwróconego przez żądanie
+tworzące zamówienie.
+
+```powershell
+Invoke-RestMethod -Uri 'http://localhost:3000/health'
+Invoke-RestMethod -Uri 'http://localhost:3000/api/orders'
+$body = @{
+    externalId = 'DEMO-' + [guid]::NewGuid().ToString('N')
+    customerName = 'Example Company'
+    customerEmail = 'demo@example.com'
+    amount = 12.34
+    currency = 'PLN'
+} | ConvertTo-Json
+$result = Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/orders' -ContentType 'application/json' -Body $body
+$result.order
+Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($result.order.id)/process"
+```
+
+Testy uruchom w katalogu projektu przy działającym Docker Desktop.
+Runner sam uruchamia serwer testowy. Do testów integracyjnych sprawdź również,
+czy ewentualne `$env:TEST_DATABASE_URL` wskazuje na lokalny PostgreSQL.
+
+```powershell
+npm.cmd run db:up
+npm.cmd test
+# Osobno
+npm.cmd run test:unit
+npm.cmd run test:integration
+```
+
+## Uruchomienie na Linuxie i macOS
+
+W katalogu projektu sprawdź `node --version` i `npm --version`.
+Jeśli używasz `nvm`, uruchom `nvm install` i `nvm use`. W przeciwnym
+razie zainstaluj wersję z `.nvmrc` z oficjalnych wydań Node.js i ponownie
+sprawdź wersje. Uruchom Docker Engine lub Docker Desktop.
+
+```sh
 npm ci
-cp .env.example .env
+if [ ! -e .env ]; then cp .env.example .env; fi
 npm run db:up
+```
+
+Przejrzyj `.env` oraz wartości `DATABASE_URL` i `SHADOW_DATABASE_URL`
+w powłoce. Po potwierdzeniu adresu bazy uruchom migrację i API.
+
+```sh
 npm run prisma:generate
 npm run db:migrate
 npm run db:status
 npm start
 ```
 
-Nie nadpisuj istniejącego `.env`. Przykład zawiera wyłącznie jawne dane lokalnego
-laboratorium. Compose tworzy bazę `business_lab` i wystawia PostgreSQL tylko na
-127.0.0.1:55432. Nie wpisuj tu adresu prywatnej ani produkcyjnej bazy.
-`db:up` czeka na gotowość PostgreSQL; `db:migrate` nakłada zapisane migracje,
-również przy kolejnych uruchomieniach. Proces API działa na pierwszym planie.
-Do pracy z automatycznym restartem użyj `npm run dev`.
+Compose tworzy bazę `business_lab` i wystawia PostgreSQL tylko na
+`127.0.0.1:55432`. `db:up` czeka na gotowość PostgreSQL, a `db:migrate`
+nakłada zapisane migracje. Proces API działa na pierwszym planie.
+Do pracy z automatycznym restartem użyj `npm run dev` (`npm.cmd run dev`
+w PowerShellu).
 
 W drugim terminalu:
 
@@ -65,6 +175,9 @@ Pamięć symulatora resetuje się wraz z procesem. Health potwierdza działanie 
 nie gotowość bazy. Więcej ręcznych przykładów: `requests/orders.http`.
 
 ## Testy i CI
+
+W terminalu Linuxa i macOS, z katalogu projektu. Polecenia dla PowerShella
+są w sekcji Windows.
 
 ```sh
 npm run db:up
