@@ -159,3 +159,34 @@ test("malformed numeric JSON returns a JSON error without creating an order", as
   assert.deepEqual(await response.json(), { message: "Invalid JSON body", errors: {} });
   assert.equal(await prisma.order.count(), 0);
 });
+
+test("manual processing can retry before the scheduled time", async () => {
+  const order = await create("manual-RETRY");
+  const failed = await request(processPath(order.id), {});
+  assert.equal(failed.status, 502);
+  assert.ok(Date.parse(failed.body.order.nextRetryAt) > Date.now());
+  const retried = await request(processPath(order.id), {});
+  assert.equal(retried.status, 200);
+  assert.equal(retried.body.order.nextRetryAt, null);
+  const attempts = await prisma.integrationAttempt.findMany({ where: { orderId: order.id }, orderBy: { id: "asc" } });
+  assert.deepEqual(attempts.map(a => a.status), ["FAILED", "SUCCEEDED"]);
+});
+
+test("an unfinished claim stays pending across worker and manual processing", async () => {
+  const order = await create("interrupted");
+  // Recreate the persisted state just after the claim transaction committed.
+  await prisma.order.update({
+    where: { id: order.id },
+    data: { status: "PROCESSING", integrationAttempts: { create: { status: "STARTED" } } },
+  });
+  await runRetryCycle();
+  const manual = await request(processPath(order.id), {});
+  assert.equal(manual.status, 409);
+  assert.equal(manual.body.currentStatus, "PROCESSING");
+  const stored = await prisma.order.findUniqueOrThrow({
+    where: { id: order.id }, include: { integrationAttempts: true },
+  });
+  assert.equal(stored.status, "PROCESSING");
+  assert.deepEqual(stored.integrationAttempts.map(a => a.status), ["STARTED"]);
+  assert.equal(stored.integrationAttempts[0].finishedAt, null);
+});
