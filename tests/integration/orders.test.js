@@ -125,3 +125,25 @@ test("database error during claim rolls back both status and attempt", async () 
   }
   assert.equal((await request(processPath(order.id), {})).status, 200);
 });
+
+test("invalid amounts return field errors and leave the database empty", async () => {
+  // Keep the original JSON digits so the client cannot round the test input.
+  for (const token of ["0.001", "1.005", "21474836.48", "1.00000000000000001", "21474836.470000001"]) {
+    const result = await request("/api/orders", { ...data(), amount: JSON.rawJSON(token) });
+    assert.equal(result.status, 400, token);
+    assert.equal(result.body.message, "Invalid order data");
+    assert.ok(result.body.errors.amount.length > 0);
+    assert.equal(await prisma.order.count(), 0);
+  }
+});
+
+test("valid amounts persist as exact cents, including both boundaries", async () => {
+  for (const [token, cents] of [["0.01", 1], ["0.29", 29], ["1.2300", 123], ["290e-3", 29], ["21474836.47", 2147483647]]) {
+    const externalId = "amount-" + token;
+    const result = await request("/api/orders", { ...data(externalId), amount: JSON.rawJSON(token) });
+    assert.equal(result.status, 201, token);
+    assert.equal(result.body.order.amountCents, cents);
+    const stored = await prisma.order.findUniqueOrThrow({ where: { externalId } });
+    assert.equal(stored.amountCents, cents);
+  }
+});

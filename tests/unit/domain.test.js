@@ -39,3 +39,17 @@ test("simulator classifies permanent/temporary failures and accepts normal order
     e => e instanceof IntegrationError && e.retryable === true);
   assert.equal((await sendOrderToExternalSystem({ externalId: "unit-RETRY" })).accepted, true);
 });
+
+test("schema rejects sub-cent amounts and amounts above the PostgreSQL integer limit", () => {
+  for (const amount of [0.001, 1.005, 1e-7, 21474836.48]) {
+    const result = orderSchema.safeParse({ ...valid, amount });
+    assert.equal(result.success, false, String(amount));
+    assert.deepEqual(result.error.issues[0].path, ["amount"]);
+  }
+});
+
+test("schema converts valid decimal amounts to exact integer cents", () => {
+  for (const [amount, cents] of [[0.01, 1], [0.29, 29], [1, 100], [21474836.47, 2147483647]]) {
+    assert.equal(orderSchema.parse({ ...valid, amount }).amountCents, cents);
+  }
+});
