@@ -6,25 +6,23 @@ import {
 
 import { calculateNextRetryAt } from "./retryPolicy.js";
 
-const isSameOrder = (existingOrder, orderData, amountCents) => {
+const isSameOrder = (existingOrder, orderData) => {
   return (
     existingOrder.customerName === orderData.customerName &&
     existingOrder.customerEmail === orderData.customerEmail &&
-    existingOrder.amountCents === amountCents &&
+    existingOrder.amountCents === orderData.amountCents &&
     existingOrder.currency === orderData.currency
   );
 };
 
 export const createOrder = async (orderData) => {
-  const amountCents = Math.round(orderData.amount * 100);
-
   try {
     const order = await prisma.order.create({
       data: {
         externalId: orderData.externalId,
         customerName: orderData.customerName,
         customerEmail: orderData.customerEmail,
-        amountCents,
+        amountCents: orderData.amountCents,
         currency: orderData.currency,
       },
     });
@@ -48,7 +46,7 @@ export const createOrder = async (orderData) => {
       throw error;
     }
 
-    if (isSameOrder(existingOrder, orderData, amountCents)) {
+    if (isSameOrder(existingOrder, orderData)) {
       return {
         outcome: "existing",
         order: existingOrder,

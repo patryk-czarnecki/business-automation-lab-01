@@ -147,3 +147,15 @@ test("valid amounts persist as exact cents, including both boundaries", async ()
     assert.equal(stored.amountCents, cents);
   }
 });
+
+test("malformed numeric JSON returns a JSON error without creating an order", async () => {
+  const response = await fetch(base + "/api/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: '{"amount": NaN}',
+  });
+  assert.equal(response.status, 400);
+  assert.match(response.headers.get("content-type"), /application\/json/);
+  assert.deepEqual(await response.json(), { message: "Invalid JSON body", errors: {} });
+  assert.equal(await prisma.order.count(), 0);
+});
