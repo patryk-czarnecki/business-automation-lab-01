@@ -1,6 +1,6 @@
 # Business Automation Lab #1
 
-This learning project accepts orders over HTTP, stores them in PostgreSQL and sends them to a simulated partner. Express handles HTTP, Zod validates input and Prisma manages database access. The lab has no authentication. Run it locally with fictional data.
+This learning project accepts orders over HTTP, stores them in PostgreSQL and sends them to a simulated partner. Express handles HTTP, Zod validates input and Prisma manages database access. The order API uses a shared API key. Run the lab locally with fictional data.
 
 ## Start the lab
 
@@ -39,11 +39,14 @@ Compose waits for PostgreSQL to become healthy. Prisma deploys the [three commit
 
 ## Try an order
 
-Use the examples in [requests/orders.http](requests/orders.http) or run the following in a second shell:
+Set `ORDER_API_KEY` to a private random value in the local `.env` file or in the shell that starts the API. Restart the API after changing the value. Every request under `/api/orders` must send the same value in the `X-API-Key` header. Missing and incorrect keys return HTTP 401. An unset or blank `ORDER_API_KEY` locks order routes. `GET /health` is public.
+
+In a second shell, load the same key into the `ORDER_API_KEY` environment variable. The [REST Client examples](requests/orders.http) read that variable from the editor process. From the shell, run the following:
 
 ```sh
 curl --fail http://localhost:3000/health
 curl --fail -X POST http://localhost:3000/api/orders \
+  -H "X-API-Key: ${ORDER_API_KEY}" \
   -H 'Content-Type: application/json' \
   -d '{"externalId":"DEMO-001","customerName":"Example Company","customerEmail":"demo@example.test","amount":12.34,"currency":"PLN"}'
 ```
@@ -51,9 +54,10 @@ curl --fail -X POST http://localhost:3000/api/orders \
 In PowerShell the same request can be sent with:
 
 ```powershell
+$headers = @{ 'X-API-Key' = $env:ORDER_API_KEY }
 $body = @{ externalId = 'DEMO-001'; customerName = 'Example Company'; customerEmail = 'demo@example.test'; amount = 12.34; currency = 'PLN' } | ConvertTo-Json
-$order = (Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/orders' -ContentType 'application/json' -Body $body).order
-Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($order.id)/process"
+$order = (Invoke-RestMethod -Method Post -Uri 'http://localhost:3000/api/orders' -Headers $headers -ContentType 'application/json' -Body $body).order
+Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($order.id)/process" -Headers $headers
 ```
 
 Creation returns 201 and a RECEIVED order. Submit the same externalId and data again for 200 and the original order. A different payload with that ID returns 409. To start processing from any client, POST to `/api/orders/<id>/process` using the returned numeric ID. Use `GET /api/orders/<id>` to read the result. The health endpoint checks HTTP availability only.
