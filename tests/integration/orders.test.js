@@ -1,5 +1,6 @@
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 
 // Refuse direct execution against a developer's application database.
@@ -10,8 +11,11 @@ assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
 const { default: app } = await import("../../src/app.js");
 const { default: prisma } = await import("../../src/lib/prisma.js");
 const { runRetryCycle } = await import("../../src/workers/retryWorker.js");
+const testKey = randomUUID();
+const authHeaders = { "X-API-Key": testKey };
 let server, base;
 before(async () => {
+  process.env.ORDER_API_KEY = testKey;
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   base = "http://127.0.0.1:" + server.address().port;
@@ -27,10 +31,13 @@ beforeEach(async () => {
 const data = (externalId = "order") => ({
   externalId, customerName: "Test Company", customerEmail: "test@example.com", amount: 12.34, currency: "PLN",
 });
-async function request(path, body) {
-  const response = await fetch(base + path, body === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-  });
+async function request(path, body, headers = authHeaders) {
+  const options = body === undefined ? { headers } : {
+    method: "POST",
+    headers: { ...headers, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+  const response = await fetch(base + path, options);
   return { status: response.status, body: await response.json() };
 }
 async function create(id) {
@@ -40,8 +47,43 @@ async function create(id) {
 }
 const processPath = id => "/api/orders/" + id + "/process";
 
-test("health and persisted order round-trip", async () => {
-  assert.deepEqual(await request("/health"), { status: 200, body: { status: "ok" } });
+test("health is public without an API key", async () => {
+  assert.deepEqual(await request("/health", undefined, {}), { status: 200, body: { status: "ok" } });
+});
+
+for (const [label, headers] of [
+  ["missing", {}],
+  ["wrong", { "X-API-Key": randomUUID() }],
+]) {
+  test(`all order routes reject requests with a ${label} API key`, async () => {
+    const order = await create("protected");
+    const unauthorized = { status: 401, body: { message: "Unauthorized" } };
+
+    assert.deepEqual(await request("/api/orders", undefined, headers), unauthorized);
+    assert.deepEqual(await request("/api/orders/" + order.id, undefined, headers), unauthorized);
+    assert.deepEqual(await request("/api/orders", data("unauthorized"), headers), unauthorized);
+    assert.deepEqual(await request(processPath(order.id), {}, headers), unauthorized);
+    assert.equal(await prisma.order.count(), 1);
+    assert.equal(await prisma.integrationAttempt.count(), 0);
+    assert.equal((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status, "RECEIVED");
+  });
+}
+
+test("orders stay locked when ORDER_API_KEY is unset, empty or blank", async () => {
+  try {
+    delete process.env.ORDER_API_KEY;
+    assert.equal((await request("/api/orders")).status, 401);
+    for (const value of ["", " "]) {
+      process.env.ORDER_API_KEY = value;
+      assert.equal((await request("/api/orders")).status, 401);
+    }
+    assert.equal((await request("/health", undefined, {})).status, 200);
+  } finally {
+    process.env.ORDER_API_KEY = testKey;
+  }
+});
+
+test("valid API key allows a persisted order round-trip", async () => {
   const order = await create("round-trip");
   assert.equal(order.amountCents, 1234);
   assert.equal(order.status, "RECEIVED");
@@ -114,7 +156,7 @@ test("database error during claim rolls back both status and attempt", async () 
   await prisma.$executeRawUnsafe("CREATE FUNCTION reject_test_attempt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected test failure'; END $$");
   await prisma.$executeRawUnsafe("CREATE TRIGGER reject_test_attempt BEFORE INSERT ON integration_attempts FOR EACH ROW EXECUTE FUNCTION reject_test_attempt()");
   try {
-    const response = await fetch(base + processPath(order.id), { method: "POST" });
+    const response = await fetch(base + processPath(order.id), { method: "POST", headers: authHeaders });
     assert.equal(response.status, 500);
     await response.text();
     assert.equal((await prisma.order.findUnique({ where: { id: order.id } })).status, "RECEIVED");
@@ -151,7 +193,7 @@ test("valid amounts persist as exact cents, including both boundaries", async ()
 test("malformed numeric JSON returns a JSON error without creating an order", async () => {
   const response = await fetch(base + "/api/orders", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { ...authHeaders, "Content-Type": "application/json" },
     body: '{"amount": NaN}',
   });
   assert.equal(response.status, 400);

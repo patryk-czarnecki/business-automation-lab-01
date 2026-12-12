@@ -5,6 +5,7 @@ GET http://localhost:3000/health
 ### Create valid order
 
 POST http://localhost:3000/api/orders
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 Content-Type: application/json
 
 {
@@ -18,6 +19,7 @@ Content-Type: application/json
 ### Create invalid order
 
 POST http://localhost:3000/api/orders
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 Content-Type: application/json
 
 {
@@ -31,18 +33,22 @@ Content-Type: application/json
 ### Get all orders
 
 GET http://localhost:3000/api/orders
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 
 ### Get order by ID
 
 GET http://localhost:3000/api/orders/17
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 
 ### Get nonexistent order
 
 GET http://localhost:3000/api/orders/999999
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 
 ### Get order with invalid ID
 
 GET http://localhost:3000/api/orders/abc
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 
 ### Process order
 # Set this to an existing order ID in RECEIVED or FAILED status
@@ -50,4 +56,5 @@ GET http://localhost:3000/api/orders/abc
 @processOrderId = 8
 
 POST http://localhost:3000/api/orders/{{processOrderId}}/process
+X-API-Key: {{$processEnv ORDER_API_KEY}}
 
