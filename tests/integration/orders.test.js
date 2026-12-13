@@ -253,6 +253,42 @@ test("the third retryable failure exhausts the shared budget even with a due tim
   await assertRetryRejectedByBoth(order.id);
 });
 
+test("exhausted orders do not fill the worker retry batch", async () => {
+  const exhausted = [];
+  for (let index = 0; index < 10; index++) {
+    const order = await create(`older-exhausted-${index}`);
+    await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        status: "FAILED",
+        nextRetryAt: new Date(index),
+        integrationAttempts: { create: [{ status: "FAILED" }, { status: "FAILED" }, { status: "FAILED" }] },
+      },
+    });
+    exhausted.push(await storedOrderWithAttempts(order.id));
+  }
+
+  const eligible = await create("later-eligible");
+  await prisma.order.update({
+    where: { id: eligible.id },
+    data: {
+      status: "FAILED",
+      nextRetryAt: new Date(10),
+      integrationAttempts: { create: { status: "FAILED" } },
+    },
+  });
+
+  await runRetryCycle();
+
+  const stored = await storedOrderWithAttempts(eligible.id);
+  assert.equal(stored.status, "COMPLETED");
+  assert.equal(stored.nextRetryAt, null);
+  assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.status), ["FAILED", "SUCCEEDED"]);
+  for (const before of exhausted) {
+    assert.deepEqual(await storedOrderWithAttempts(before.id), before);
+  }
+});
+
 test("a manual request and the worker share one due retry claim", async () => {
   const order = await create("shared-RETRY");
   assert.equal((await request(processPath(order.id), {})).status, 502);
