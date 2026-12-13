@@ -11,11 +11,12 @@ export const createOrder = async (req, res) => {
   const result = orderSchema.safeParse(req.body);
 
   if (!result.success) {
-    const validationErrors = z.flattenError(result.error);
+    const { fieldErrors, formErrors } = z.flattenError(result.error);
 
     return res.status(400).json({
       message: "Invalid order data",
-      errors: validationErrors.fieldErrors,
+      errors: fieldErrors,
+      ...(formErrors.length > 0 && { formErrors }),
     });
   }
 
@@ -50,15 +51,7 @@ export const getOrders = async (req, res) => {
 };
 
 export const getOrderById = async (req, res) => {
-  const id = Number(req.params.id);
-
-  if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({
-      message: "Invalid order ID",
-    });
-  }
-
-  const order = await getOrderByIdService(id);
+  const order = await getOrderByIdService(res.locals.orderId);
 
   if (!order) {
     return res.status(404).json({
@@ -72,15 +65,7 @@ export const getOrderById = async (req, res) => {
 };
 
 export const processOrder = async (req, res) => {
-  const id = Number(req.params.id);
-
-  if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({
-      message: "Invalid order ID",
-    });
-  }
-
-  const resultFromService = await processOrderService(id);
+  const resultFromService = await processOrderService(res.locals.orderId);
 
   if (resultFromService.outcome === "not_found") {
     return res.status(404).json({

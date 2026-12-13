@@ -21,16 +21,21 @@ export function readOrderNumber(key, value, context) {
   return value;
 }
 
+const hasNoNul = value => !value.includes("\u0000");
+const nulError = { error: "NUL characters are not allowed" };
+
 export const orderSchema = z.object({
   externalId: z.string().trim().min(1, {
     error: "External ID is required",
-  }),
+  }).max(100, { error: "External ID must be at most 100 characters" })
+    .refine(hasNoNul, nulError),
   customerName: z.string().trim().min(1, {
     error: "Customer name is required",
-  }),
+  }).max(200, { error: "Customer name must be at most 200 characters" })
+    .refine(hasNoNul, nulError),
   customerEmail: z.email({
     error: "Invalid email address",
-  }),
+  }).max(254, { error: "Customer email must be at most 254 characters" }),
   amount: z.number({ error: amountPrecisionError })
     .positive({ error: "Amount must be greater than 0" })
     .max(MAX_AMOUNT_CENTS / 100, { error: "Amount cannot exceed 21474836.47" })
@@ -38,7 +43,7 @@ export const orderSchema = z.object({
   currency: z.enum(["PLN", "EUR", "USD"], {
     error: "Currency must be PLN, EUR, or USD",
   }),
-}).transform(({ amount, ...order }) => ({
+}, { error: "Expected a JSON object" }).transform(({ amount, ...order }) => ({
   ...order,
   // Precision and range are already checked. Remove binary float noise (0.29 * 100).
   amountCents: Math.round(amount * 100),

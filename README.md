@@ -62,6 +62,20 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($order.i
 
 Creation returns 201 and a RECEIVED order. Submit the same externalId and data again for 200 and the original order. A different payload with that ID returns 409. To start processing from any client, POST to `/api/orders/<id>/process` using the returned numeric ID. Use `GET /api/orders/<id>` to read the result. The health endpoint checks HTTP availability only.
 
+## Order validation and API errors
+
+Order IDs in the URL must use decimal digits and represent a value from 1 through 2147483647. Leading zeros are accepted. Invalid IDs return HTTP 400 before looking up an order. A valid ID with no matching order returns HTTP 404.
+
+| Field | Maximum length |
+| --- | ---: |
+| `externalId` | 100 characters after trimming |
+| `customerName` | 200 characters after trimming |
+| `customerEmail` | 254 characters, with email format validation |
+
+External IDs and customer names support Unicode text and reject the NUL character.
+
+Order routes accept JSON request bodies up to 100 KiB. API errors are JSON objects with a `message`. Order validation errors include an `errors` map for field errors and a `formErrors` list when the entire body is invalid, such as a JSON array sent where an object is required. Malformed JSON returns 400, an oversized body returns 413, and an unknown route returns 404. Unexpected errors return 500 with a generic message. Responses omit stack traces and internal database details.
+
 ## Amounts
 
 Send a JSON number from 0.01 through 21474836.47, in whole cents. For example, 0.29 is stored as 29 and the maximum is stored as 2147483647, the largest signed PostgreSQL INTEGER. Trailing zeros and equivalent exponent notation are accepted. The API checks the original numeric token because JavaScript can discard fractional digits while reading JSON. Once validated, the amount is converted to integer cents for storage and duplicate comparison.
