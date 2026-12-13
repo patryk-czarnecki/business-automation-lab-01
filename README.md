@@ -25,21 +25,49 @@ test -e .env || cp .env.example .env
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Check .env and any DATABASE_URL already set in your shell. Shell variables take precedence. The [example](.env.example) targets the disposable business_lab database on 127.0.0.1:55432. Confirm this target before applying migrations.
+For the demo, use a dedicated Compose project such as `lab-demo` and make sure port 55432 is free before starting its PostgreSQL service. In the **same terminal** that will run Prisma and the API, set `DATABASE_URL` explicitly. The shell value takes precedence over `.env`, so your existing file can stay as it is.
+
+Linux or macOS:
 
 ```sh
+export COMPOSE_PROJECT_NAME=lab-demo
+export DATABASE_URL='postgresql://lab:lab@127.0.0.1:55432/business_lab'
 npm run db:up
+npm run db:status
+```
+
+Windows PowerShell:
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = 'lab-demo'
+$env:DATABASE_URL = 'postgresql://lab:lab@127.0.0.1:55432/business_lab'
+npm.cmd run db:up
+npm.cmd run db:status
+```
+
+Before migrating, check the `Datasource` line from `db:status`. It must show database `business_lab`, schema `public`, at `127.0.0.1:55432`. On a fresh database, Prisma can exit with code 1 and report unapplied migrations. Proceed only after confirming the target and that any reported migrations are simply pending. Stop if the target differs, the connection fails, or the migration histories disagree.
+
+Before starting the API, use the private `ORDER_API_KEY` already in your local `.env` or set one in the same shell. Continue in that terminal:
+
+```sh
 npm run prisma:generate
 npm run db:migrate
 npm run db:status
 npm start
 ```
 
+```powershell
+npm.cmd run prisma:generate
+npm.cmd run db:migrate
+npm.cmd run db:status
+npm.cmd start
+```
+
 Compose waits for PostgreSQL to become healthy. Prisma deploys the [committed migrations](prisma/migrations). The API runs in the foreground. Ctrl+C stops it. Use `npm run db:down` to stop PostgreSQL and retain the data volume. For schema development, `npm run db:dev -- --name change_name` creates a migration. If you set SHADOW_DATABASE_URL for that command, use a separate disposable database because Prisma may reset it.
 
 ## Try an order
 
-Set `ORDER_API_KEY` to a private random value in the local `.env` file or in the shell that starts the API. Restart the API after changing the value. Every request under `/api/orders` must send the same value in the `X-API-Key` header. Missing and incorrect keys return HTTP 401. An unset or blank `ORDER_API_KEY` locks order routes. `GET /health` is public.
+Restart the API after changing `ORDER_API_KEY`. Every request under `/api/orders` must send the same value in the `X-API-Key` header. Missing and incorrect keys return HTTP 401. An unset or blank `ORDER_API_KEY` locks order routes. `GET /health` is public.
 
 In a second shell, load the same key into the `ORDER_API_KEY` environment variable. The [REST Client examples](requests/orders.http) read that variable from the editor process. From the shell, run the following:
 
@@ -61,6 +89,92 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($order.i
 ```
 
 Creation returns 201 and a RECEIVED order. Submit the same externalId and data again for 200 and the original order. A different payload with that ID returns 409. To start processing from any client, POST to `/api/orders/<id>/process` using the returned numeric ID. Use `GET /api/orders/<id>` to read the result. The health endpoint checks HTTP availability only.
+
+## Demo a temporary failure and automatic retry
+
+Run this demo on the dedicated local database from the setup above, using fictional data. Use the same Compose project name when you stop PostgreSQL with `npm run db:down`.
+
+Keep the API running in one terminal and load the same `ORDER_API_KEY` into a second shell. Generate a unique external ID ending in `-RETRY` and submit the same body twice:
+
+```sh
+demo_ref="DEMO-$(node -p 'require("node:crypto").randomUUID()')-RETRY"
+demo_body=$(printf '{"externalId":"%s","customerName":"Example Company","customerEmail":"demo@example.test","amount":12.34,"currency":"PLN"}' "$demo_ref")
+
+for submission in 1 2; do
+  curl -sS -i http://localhost:3000/api/orders \
+    -H "X-API-Key: ${ORDER_API_KEY}" -H 'Content-Type: application/json' \
+    --data "$demo_body"
+  printf '\n'
+done
+```
+
+The first POST returns **201** with `order.status: "RECEIVED"` and `order.amountCents: 1234`. The second returns **200** with the same `order.id`.
+
+Replace `PASTE_ORDER_ID_HERE` with that numeric ID, then start processing once:
+
+```sh
+demo_order_id='PASTE_ORDER_ID_HERE'
+curl -sS -i -X POST "http://localhost:3000/api/orders/${demo_order_id}/process" \
+  -H "X-API-Key: ${ORDER_API_KEY}"
+```
+
+Expect **502** with `order.status: "FAILED"` and a populated `order.nextRetryAt`. The simulator's temporary failure schedules a retry after 30 seconds. The worker polls every 10 seconds. Around 40 seconds after the failure, check the order:
+
+```sh
+curl -sS -i "http://localhost:3000/api/orders/${demo_order_id}" \
+  -H "X-API-Key: ${ORDER_API_KEY}"
+```
+
+Expect **200** with `order.status: "COMPLETED"` and `order.nextRetryAt: null`. If it is still pending, repeat the GET. Keep the same server process running throughout the demo so the simulator remembers the first failure. To run the demo again, regenerate `demo_ref` by starting from the first block. Existing demo orders can stay in the local database.
+
+### Windows PowerShell 5.1
+
+In a second PowerShell window, set `$env:ORDER_API_KEY` to the same value as the running API. Paste the following block. The two creation requests print their HTTP status and order ID. The processing request uses .NET's HTTP client so the expected 502 response and its JSON remain available in PowerShell 5.1.
+
+```powershell
+$ordersUrl = 'http://localhost:3000/api/orders'
+$headers = @{ 'X-API-Key' = $env:ORDER_API_KEY }
+$body = @{
+    externalId = 'DEMO-' + [guid]::NewGuid().ToString() + '-RETRY'
+    customerName = 'Example Company'
+    customerEmail = 'demo@example.test'
+    amount = 12.34
+    currency = 'PLN'
+} | ConvertTo-Json
+
+$first = Invoke-WebRequest -UseBasicParsing -Uri $ordersUrl -Method Post -Headers $headers -ContentType 'application/json' -Body $body -ErrorAction Stop
+$second = Invoke-WebRequest -UseBasicParsing -Uri $ordersUrl -Method Post -Headers $headers -ContentType 'application/json' -Body $body -ErrorAction Stop
+$firstOrder = ($first.Content | ConvertFrom-Json).order
+$secondOrder = ($second.Content | ConvertFrom-Json).order
+"HTTP $([int]$first.StatusCode), order $($firstOrder.id), $($firstOrder.status)"
+"HTTP $([int]$second.StatusCode), order $($secondOrder.id), $($secondOrder.status)"
+
+$orderUrl = "$ordersUrl/$($firstOrder.id)"
+Add-Type -AssemblyName System.Net.Http
+$client = [System.Net.Http.HttpClient]::new()
+try {
+    $client.DefaultRequestHeaders.Add('X-API-Key', $env:ORDER_API_KEY)
+    $response = $client.PostAsync("$orderUrl/process", $null).GetAwaiter().GetResult()
+    $responseBody = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    "HTTP $([int]$response.StatusCode)"
+    $responseBody
+    if ([int]$response.StatusCode -ne 502) {
+        throw 'Expected the simulator to return HTTP 502 on its first attempt.'
+    }
+} finally {
+    $client.Dispose()
+}
+```
+
+Expect 201 and 200 with the same ID, then 502 with `FAILED` and `nextRetryAt`. Keep the API running. After about 40 seconds, check for `COMPLETED` with `nextRetryAt: null`. Repeat the GET if the retry is still pending.
+
+```powershell
+Invoke-RestMethod -UseBasicParsing -Uri $orderUrl -Headers $headers
+```
+
+Run the first block again to generate a new external ID for another demo.
+
+The restart integration test covers recovery separately. It stages an interrupted attempt with a stored partner acceptance, starts a new server process, and verifies that the same attempt completes with zero sends. [Restart test](tests/integration/orders.test.js#L745)
 
 ## List orders by page
 
