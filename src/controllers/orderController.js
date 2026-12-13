@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { orderPageSchema } from "../schemas/orderPageSchema.js";
 import { orderSchema } from "../schemas/orderSchema.js";
 import {
   createOrder as createOrderService,
@@ -43,11 +44,17 @@ export const createOrder = async (req, res) => {
 };
 
 export const getOrders = async (req, res) => {
-  const orders = await getOrdersService();
+  const query = orderPageSchema.safeParse(req.query);
+  if (!query.success) {
+    const { fieldErrors, formErrors } = z.flattenError(query.error);
+    return res.status(400).json({
+      message: "Invalid pagination parameters",
+      errors: fieldErrors,
+      ...(formErrors.length > 0 && { formErrors }),
+    });
+  }
 
-  return res.status(200).json({
-    orders,
-  });
+  return res.json(await getOrdersService(query.data));
 };
 
 export const getOrderById = async (req, res) => {

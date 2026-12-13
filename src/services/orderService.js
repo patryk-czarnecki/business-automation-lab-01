@@ -1,4 +1,5 @@
 import prisma from "../lib/prisma.js";
+import { encodeOrderCursor } from "../schemas/orderPageSchema.js";
 import {
   sendOrderToExternalSystem,
   IntegrationError,
@@ -60,12 +61,23 @@ export const createOrder = async (orderData) => {
   }
 };
 
-export const getOrders = async () => {
-  return prisma.order.findMany({
-    orderBy: {
-      createdAt: "desc",
-    },
+export const getOrders = async ({ limit, cursor }) => {
+  const rows = await prisma.order.findMany({
+    ...(cursor && {
+      where: {
+        OR: [
+          { createdAt: { lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+        ],
+      },
+    }),
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: limit + 1,
   });
+
+  const orders = rows.slice(0, limit);
+  const nextCursor = rows.length > limit ? encodeOrderCursor(orders.at(-1)) : null;
+  return { orders, nextCursor };
 };
 
 export const getOrderById = async (id) => {
