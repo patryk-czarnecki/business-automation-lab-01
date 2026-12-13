@@ -4,7 +4,7 @@ import {
   IntegrationError,
 } from "./integrationService.js";
 
-import { calculateNextRetryAt } from "./retryPolicy.js";
+import { calculateNextRetryAt, MAX_ATTEMPTS } from "./retryPolicy.js";
 
 const isSameOrder = (existingOrder, orderData) => {
   return (
@@ -77,48 +77,32 @@ export const getOrderById = async (id) => {
 };
 
 export const processOrder = async (id, { scheduled = false } = {}) => {
-  const order = await prisma.order.findUnique({
-    where: {
-      id,
-    },
-  });
-
-  if (!order) {
-    return {
-      outcome: "not_found",
-    };
-  }
-
-  const processableStatuses = scheduled ? ["FAILED"] : ["RECEIVED", "FAILED"];
-
-  if (!processableStatuses.includes(order.status)) {
-    return {
-      outcome: "invalid_status",
-      order,
-    };
-  }
-
   const claim = await prisma.$transaction(async (tx) => {
-    const claimResult = await tx.order.updateMany({
-      where: {
-        id,
-        status: {
-          in: processableStatuses,
-        },
-        ...(scheduled && {
-          nextRetryAt: {
-            lte: new Date(),
-          },
-        }),
-      },
-      data: {
-        status: "PROCESSING",
-      },
-    });
-
-    if (claimResult.count !== 1) {
+    // All callers lock the same order before reading the attempt history.
+    // The following count sees attempts committed by any earlier claimant.
+    const [order] = await tx.$queryRaw`
+      SELECT status, "nextRetryAt" FROM "orders" WHERE id = ${id} FOR UPDATE
+    `;
+    if (!order) {
       return null;
     }
+
+    const initialAttempt = !scheduled && order.status === "RECEIVED";
+    const dueRetry = order.status === "FAILED" &&
+      order.nextRetryAt !== null && order.nextRetryAt <= new Date();
+
+    if (!initialAttempt && !dueRetry) {
+      return null;
+    }
+
+    if (dueRetry && await tx.integrationAttempt.count({ where: { orderId: id } }) >= MAX_ATTEMPTS) {
+      return null;
+    }
+
+    const processingOrder = await tx.order.update({
+      where: { id },
+      data: { status: "PROCESSING" },
+    });
 
     const attempt = await tx.integrationAttempt.create({
       data: {
@@ -127,17 +111,11 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
       },
     });
 
-    const processingOrder = await tx.order.findUniqueOrThrow({
-      where: {
-        id,
-      },
-    });
-
     return {
       processingOrder,
       attempt,
     };
-  });
+  }, { isolationLevel: "ReadCommitted" });
 
   if (!claim) {
     const currentOrder = await prisma.order.findUnique({

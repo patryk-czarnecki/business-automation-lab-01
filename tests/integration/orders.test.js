@@ -123,13 +123,29 @@ test("concurrent processing produces one successful persisted attempt", async ()
   assert.ok(attempts[0].finishedAt);
   assert.equal((await prisma.order.findUnique({ where: { id: order.id } })).status, "COMPLETED");
 });
-test("permanent failure records error and is not scheduled by worker", async () => {
+async function storedOrderWithAttempts(id) {
+  return prisma.order.findUniqueOrThrow({
+    where: { id },
+    include: { integrationAttempts: { orderBy: { id: "asc" } } },
+  });
+}
+
+async function assertRetryRejectedByBoth(id) {
+  const beforeRetry = await storedOrderWithAttempts(id);
+  const manual = await request(processPath(id), {});
+  assert.equal(manual.status, 409);
+  assert.equal(manual.body.currentStatus, "FAILED");
+  await runRetryCycle();
+  assert.deepEqual(await storedOrderWithAttempts(id), beforeRetry);
+}
+
+test("permanent failure records an error and blocks both callers", async () => {
   const order = await create("permanent-FAIL");
   const result = await request(processPath(order.id), {});
   assert.equal(result.status, 502);
   assert.equal(result.body.order.status, "FAILED");
   assert.equal(result.body.order.nextRetryAt, null);
-  await runRetryCycle();
+  await assertRetryRejectedByBoth(order.id);
   const attempts = await prisma.integrationAttempt.findMany();
   assert.equal(attempts.length, 1);
   assert.equal(attempts[0].status, "FAILED");
@@ -202,16 +218,52 @@ test("malformed numeric JSON returns a JSON error without creating an order", as
   assert.equal(await prisma.order.count(), 0);
 });
 
-test("manual processing can retry before the scheduled time", async () => {
+test("manual retry waits until its scheduled time", async () => {
   const order = await create("manual-RETRY");
   const failed = await request(processPath(order.id), {});
   assert.equal(failed.status, 502);
   assert.ok(Date.parse(failed.body.order.nextRetryAt) > Date.now());
+  await assertRetryRejectedByBoth(order.id);
+  await prisma.order.update({ where: { id: order.id }, data: { nextRetryAt: new Date(0) } });
+
   const retried = await request(processPath(order.id), {});
   assert.equal(retried.status, 200);
   assert.equal(retried.body.order.nextRetryAt, null);
   const attempts = await prisma.integrationAttempt.findMany({ where: { orderId: order.id }, orderBy: { id: "asc" } });
   assert.deepEqual(attempts.map(a => a.status), ["FAILED", "SUCCEEDED"]);
+});
+
+test("the third retryable failure exhausts the shared budget even with a due timestamp", async () => {
+  const order = await create("exhausted-RETRY");
+  await prisma.order.update({
+    where: { id: order.id },
+    data: {
+      status: "FAILED",
+      nextRetryAt: new Date(0),
+      integrationAttempts: { create: [{ status: "FAILED" }, { status: "FAILED" }] },
+    },
+  });
+  const third = await request(processPath(order.id), {});
+  assert.equal(third.status, 502);
+  assert.equal(third.body.order.nextRetryAt, null);
+  assert.equal((await storedOrderWithAttempts(order.id)).integrationAttempts.length, 3);
+
+  // A stale due date must not allow a fourth attempt.
+  await prisma.order.update({ where: { id: order.id }, data: { nextRetryAt: new Date(0) } });
+  await assertRetryRejectedByBoth(order.id);
+});
+
+test("a manual request and the worker share one due retry claim", async () => {
+  const order = await create("shared-RETRY");
+  assert.equal((await request(processPath(order.id), {})).status, 502);
+  await prisma.order.update({ where: { id: order.id }, data: { nextRetryAt: new Date(0) } });
+
+  const [manual] = await Promise.all([request(processPath(order.id), {}), runRetryCycle()]);
+  assert.ok([200, 409].includes(manual.status));
+  const stored = await storedOrderWithAttempts(order.id);
+  assert.equal(stored.status, "COMPLETED");
+  assert.equal(stored.nextRetryAt, null);
+  assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.status), ["FAILED", "SUCCEEDED"]);
 });
 
 test("an unfinished claim stays pending across worker and manual processing", async () => {

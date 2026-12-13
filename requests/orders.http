@@ -51,7 +51,7 @@ GET http://localhost:3000/api/orders/abc
 X-API-Key: {{$processEnv ORDER_API_KEY}}
 
 ### Process order
-# Set this to an existing order ID in RECEIVED or FAILED status
+# Use a RECEIVED order ID or a FAILED order ID with a due retry and fewer than three attempts.
 
 @processOrderId = 8
 
