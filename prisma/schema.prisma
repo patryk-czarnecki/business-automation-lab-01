@@ -60,3 +60,12 @@ model IntegrationAttempt {
   @@index([orderId, startedAt])
   @@map("integration_attempts")
 }
+
+model PartnerAcceptance {
+  operationKey      String   @id
+  payloadHash       String
+  externalReference String
+  acceptedAt        DateTime @default(now())
+
+  @@map("partner_acceptances")
+}
