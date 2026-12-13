@@ -487,8 +487,11 @@ async function stageInterruptedOrder(externalId, dispatchPhase, previousFailures
   return processing;
 }
 
-async function startAndStopLab(onListening) {
-  const child = spawn(process.execPath, ["src/server.js"], {
+async function startAndStopLab(onListening, { observePartnerSend = false } = {}) {
+  const args = observePartnerSend
+    ? ["--experimental-test-module-mocks", "--import", "./tests/fixtures/observePartnerSend.js"]
+    : [];
+  const child = spawn(process.execPath, [...args, "src/server.js"], {
     env: { ...process.env, PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 10_000,
@@ -515,11 +518,18 @@ async function startAndStopLab(onListening) {
   return diagnostics;
 }
 
+function assertPartnerSendCalls(diagnostics, expected) {
+  const lines = diagnostics.split(/\r?\n/);
+  assert.ok(lines.includes("[PartnerSendObserver] ready"));
+  const calls = lines.filter(line => line === "[PartnerSendObserver] sendOrderToExternalSystem");
+  assert.equal(calls.length, expected, "sendOrderToExternalSystem invocation count");
+}
+
 test("startup dispatches the same PREPARED attempt before accepting HTTP", async () => {
   const order = await stageInterruptedOrder("restart-prepared", "PREPARED", 2);
   const before = await storedOrderWithAttempts(order.id);
 
-  await startAndStopLab(async (port) => {
+  const diagnostics = await startAndStopLab(async (port) => {
     const response = await fetch(`http://127.0.0.1:${port}/api/orders/${order.id}`, { headers: authHeaders });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).order.status, "COMPLETED");
@@ -530,7 +540,8 @@ test("startup dispatches the same PREPARED attempt before accepting HTTP", async
     assert.equal(after.integrationAttempts[2].status, "SUCCEEDED");
     assert.equal(after.integrationAttempts[2].dispatchPhase, "DISPATCHING");
     assert.ok(after.integrationAttempts[2].finishedAt);
-  });
+  }, { observePartnerSend: true });
+  assertPartnerSendCalls(diagnostics, 1);
   assert.equal(await prisma.partnerAcceptance.count(), 1);
 });
 
@@ -559,7 +570,7 @@ for (const phase of ["DISPATCHING", null]) {
       where: { operationKey: partnerOperationKey(order.id) },
     });
 
-    await startAndStopLab(async () => {
+    const diagnostics = await startAndStopLab(async () => {
       const stored = await storedOrderWithAttempts(order.id);
       assert.equal(stored.status, "COMPLETED");
       assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.id), [before.integrationAttempts[0].id]);
@@ -567,7 +578,8 @@ for (const phase of ["DISPATCHING", null]) {
       assert.equal(stored.integrationAttempts[0].dispatchPhase, phase);
       assert.equal(stored.integrationAttempts[0].externalReference, confirmation.externalReference);
       assert.ok(stored.integrationAttempts[0].finishedAt);
-    });
+    }, { observePartnerSend: true });
+    assertPartnerSendCalls(diagnostics, 0);
     assert.deepEqual(await prisma.partnerAcceptance.findMany(), [acceptance]);
   });
 }
