@@ -244,17 +244,94 @@ test("concurrent duplicate creation persists one order; conflicting payload is r
   assert.equal((await request("/api/orders", { ...data("duplicate"), amount: 20 })).status, 409);
   assert.equal((await prisma.order.findFirst()).amountCents, 1234);
 });
-test("invalid payloads and IDs return 400; absent records return 404", async () => {
-  assert.equal((await request("/api/orders", {})).status, 400);
-  assert.equal((await request("/api/orders", { ...data(), amount: 0 })).status, 400);
-  for (const id of ["abc", "0", "-1"]) {
-    assert.equal((await request("/api/orders/" + id)).status, 400);
-    assert.equal((await request(processPath(id), {})).status, 400);
+test("both order routes reject invalid IDs before querying PostgreSQL", async (t) => {
+  const order = prisma.order;
+  const findOrder = order.findUnique;
+  const transaction = prisma.$transaction;
+  const unexpectedQuery = t.mock.fn(() => {
+    throw new Error("Invalid ID reached the database");
+  });
+  order.findUnique = unexpectedQuery;
+  prisma.$transaction = unexpectedQuery;
+  try {
+    for (const id of ["abc", "0", "-1", "%2B1", "1.0", "1e2", "0x10", "%201", "1%0A", "2147483648", "99999999999999999999"]) {
+      const badId = { status: 400, body: { message: "Invalid order ID" } };
+      assert.deepEqual(await request("/api/orders/" + id), badId, id);
+      assert.deepEqual(await request(processPath(id), {}), badId, id);
+    }
+    assert.equal(unexpectedQuery.mock.callCount(), 0);
+  } finally {
+    order.findUnique = findOrder;
+    prisma.$transaction = transaction;
   }
-  assert.equal((await request("/api/orders/2147483647")).status, 404);
-  assert.equal((await request(processPath(2147483647), {})).status, 404);
+});
+
+test("valid but absent decimal IDs return 404 on both order routes", async () => {
+  const missing = { status: 404, body: { message: "Order not found" } };
+  for (const id of ["1", "0001", "2147483647"]) {
+    assert.deepEqual(await request("/api/orders/" + id), missing);
+    assert.deepEqual(await request(processPath(id), {}), missing);
+  }
   assert.equal(await prisma.order.count(), 0);
 });
+
+test("order validation reports root errors and preserves field errors", async () => {
+  for (const body of [[], null, 123, "order"]) {
+    assert.deepEqual(await request("/api/orders", body), {
+      status: 400,
+      body: { message: "Invalid order data", errors: {}, formErrors: ["Expected a JSON object"] },
+    });
+  }
+  const invalidFields = await request("/api/orders", {});
+  assert.equal(invalidFields.status, 400);
+  assert.ok(invalidFields.body.errors.externalId.length > 0);
+  assert.equal(await prisma.order.count(), 0);
+});
+
+test("order text fields accept their exact limits and reject one character more", async () => {
+  const email = size => "a".repeat(64) + "@" + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(size - 193);
+  const fields = {
+    externalId: ["a".repeat(100), "a".repeat(101)],
+    customerName: ["b".repeat(200), "b".repeat(201)],
+    customerEmail: [email(254), email(255)],
+  };
+  for (const [field, [, oversized]] of Object.entries(fields)) {
+    const response = await request("/api/orders", { ...data(), [field]: oversized });
+    assert.equal(response.status, 400, field);
+    assert.ok(response.body.errors[field].length > 0, field);
+  }
+  assert.equal(await prisma.order.count(), 0);
+  const limits = Object.fromEntries(Object.entries(fields).map(([field, [valid]]) => [field, valid]));
+  assert.equal(limits.customerEmail.length, 254);
+  const created = await request("/api/orders", {
+    ...data(), ...limits, externalId: " " + limits.externalId + " ", customerName: " " + limits.customerName + " ",
+  });
+  assert.equal(created.status, 201);
+  for (const [field, value] of Object.entries(limits)) {
+    assert.equal(created.body.order[field], value, field);
+  }
+});
+
+test("request bodies over 100 KiB return a JSON 413", async () => {
+  const input = { ...data("body-limit"), padding: "" };
+  const maxBytes = 100 * 1024;
+  input.padding = "x".repeat(maxBytes - Buffer.byteLength(JSON.stringify(input)));
+  assert.equal(Buffer.byteLength(JSON.stringify(input)), maxBytes);
+  const oversized = await request("/api/orders", { ...input, padding: input.padding + "x" });
+  assert.deepEqual(oversized, { status: 413, body: { message: "Request body exceeds 100 KiB", errors: {} } });
+  assert.equal(await prisma.order.count(), 0);
+  assert.equal((await request("/api/orders", input)).status, 201);
+});
+
+test("unknown routes and invalid URL escapes return JSON errors", async () => {
+  for (const path of ["/unknown", "/api/orders/1/unknown"]) {
+    assert.deepEqual(await request(path), { status: 404, body: { message: "Route not found" } });
+  }
+  assert.deepEqual(await request("/api/orders/%FF"), {
+    status: 400, body: { message: "Invalid URL parameter" },
+  });
+});
+
 test("concurrent processing produces one successful persisted attempt", async () => {
   const order = await create("concurrent");
   const results = await Promise.all(Array.from({ length: 10 },
@@ -320,7 +397,8 @@ test("database error during claim rolls back both status and attempt", async () 
   try {
     const response = await fetch(base + processPath(order.id), { method: "POST", headers: authHeaders });
     assert.equal(response.status, 500);
-    await response.text();
+    assert.match(response.headers.get("content-type"), /application\/json/);
+    assert.deepEqual(await response.json(), { message: "Internal server error" });
     assert.equal((await prisma.order.findUnique({ where: { id: order.id } })).status, "RECEIVED");
     assert.equal(await prisma.integrationAttempt.count(), 0);
   } finally {
