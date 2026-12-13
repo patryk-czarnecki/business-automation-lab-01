@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateNextRetryAt, MAX_ATTEMPTS } from "../../src/services/retryPolicy.js";
 import { orderSchema } from "../../src/schemas/orderSchema.js";
-import { sendOrderToExternalSystem, IntegrationError } from "../../src/services/integrationService.js";
 
 const valid = { externalId: " UNIT ", customerName: " Example ", customerEmail: "test@example.com", amount: 12.34, currency: "PLN" };
 test("retry policy schedules 30s, 120s, then stops without mutating time", () => {
@@ -29,17 +28,6 @@ for (const [field, values] of Object.entries({
     for (const value of values) assert.equal(orderSchema.safeParse({ ...valid, [field]: value }).success, false);
   });
 }
-test("simulator classifies permanent/temporary failures and accepts normal orders", async () => {
-  assert.deepEqual(await sendOrderToExternalSystem({ externalId: "unit-ok" }), {
-    accepted: true, externalReference: "EXT-unit-ok",
-  });
-  await assert.rejects(sendOrderToExternalSystem({ externalId: "unit-FAIL" }),
-    e => e instanceof IntegrationError && e.retryable === false);
-  await assert.rejects(sendOrderToExternalSystem({ externalId: "unit-RETRY" }),
-    e => e instanceof IntegrationError && e.retryable === true);
-  assert.equal((await sendOrderToExternalSystem({ externalId: "unit-RETRY" })).accepted, true);
-});
-
 test("schema rejects sub-cent amounts and amounts above the PostgreSQL integer limit", () => {
   for (const amount of [0.001, 1.005, 1e-7, 21474836.48]) {
     const result = orderSchema.safeParse({ ...valid, amount });

@@ -35,7 +35,7 @@ npm run db:status
 npm start
 ```
 
-Compose waits for PostgreSQL to become healthy. Prisma deploys the [three committed migrations](prisma/migrations). The API runs in the foreground. Ctrl+C stops it. Use `npm run db:down` to stop PostgreSQL and retain the data volume. For schema development, `npm run db:dev -- --name change_name` creates a migration. If you set SHADOW_DATABASE_URL for that command, use a separate disposable database because Prisma may reset it.
+Compose waits for PostgreSQL to become healthy. Prisma deploys the [committed migrations](prisma/migrations). The API runs in the foreground. Ctrl+C stops it. Use `npm run db:down` to stop PostgreSQL and retain the data volume. For schema development, `npm run db:dev -- --name change_name` creates a migration. If you set SHADOW_DATABASE_URL for that command, use a separate disposable database because Prisma may reset it.
 
 ## Try an order
 
@@ -79,13 +79,21 @@ A FAILED order can be retried only when nextRetryAt is set and due and fewer tha
 
 The claim transaction locks the order row, checks eligibility, and records the new attempt together with PROCESSING. If the worker and a manual request compete for the same retry, only one can claim it. If an existing order is ineligible, the manual endpoint returns HTTP 409 without changing the order or creating an attempt.
 
-The simulator rejects IDs ending in `-FAIL` permanently and fails once for `-RETRY`. Its memory of that first failure is lost on restart. [Processing service](src/services/orderService.js) · [Retry policy](src/services/retryPolicy.js) · [Worker](src/workers/retryWorker.js)
+[Processing service](src/services/orderService.js) · [Retry policy](src/services/retryPolicy.js) · [Worker](src/workers/retryWorker.js)
+
+### Partner acceptance
+
+The simulated partner records accepted submissions in PostgreSQL under `order:<id>`. Every attempt for the same order uses that key. The record contains the partner reference and a hash of the external ID, customer name and email, amount in cents, and currency. Local status and timestamps are excluded.
+
+The simulator commits acceptance before returning success. A unique constraint allows only one record per key. A repeat with the same data returns the stored reference, including after a restart. A repeat with different data raises a non-retryable conflict. The internal `getPartnerConfirmation(key)` lookup returns the stored confirmation or `null`. It does not expose a new HTTP endpoint.
+
+On a new submission, IDs ending in `-FAIL` still produce a permanent failure. IDs ending in `-RETRY` still simulate a temporary failure on the first attempt in a given process. That failure marker lives in memory. An acceptance already stored in PostgreSQL takes precedence after restart. [Partner simulator](src/services/integrationService.js)
 
 ### If the process stops mid-attempt
 
 The first transaction records PROCESSING and a STARTED attempt together. The simulator call happens after that commit. A second transaction records the outcome. A stop between commits can therefore leave the order in PROCESSING, whether the partner received the request or not. The worker skips it and the manual endpoint returns 409. Restarting the process does not resolve it.
 
-For a real integration, a recovery procedure would first check the partner's record using a stable order reference. A confirmed acceptance could then be recorded locally. If the result is unknown, keep it pending for investigation. Safe automatic resubmission would require a partner that recognises a stable idempotency key and guarantees that repeated submissions have one business effect. The local externalId constraint prevents duplicate local orders only. This lab has no reconciliation or automatic recovery for an unfinished claim.
+An unfinished local attempt can have a committed entry in the simulator's acceptance register. The lookup can verify that entry. Recovery of PROCESSING orders is a separate step. Existing completed orders from before the migration have no backfilled partner confirmation.
 
 ## Tests and CI
 
@@ -98,7 +106,7 @@ npm run test:unit
 npm run test:integration
 ```
 
-The [unit tests](tests/unit/domain.test.js) check order validation, retry delays and the simulator. The [integration tests](tests/integration/orders.test.js) exercise HTTP and read persisted orders and attempts from PostgreSQL. They cover exact cents, rejected writes, concurrent duplicates and claims, rollback on a failed attempt insert, manual and scheduled retries, and an unfinished claim. The unfinished-claim test recreates the persisted state after interruption.
+The [unit tests](tests/unit/domain.test.js) check order validation and retry delays. The [integration tests](tests/integration/orders.test.js) exercise HTTP and read persisted orders and attempts from PostgreSQL. They cover exact cents, rejected writes, concurrent duplicates and claims, rollback on a failed attempt insert, manual and scheduled retries, and an unfinished claim. They also verify partner acceptance across processes, concurrent submissions, conflicting payloads, and rollback of local completion.
 
 The [runner](scripts/test-integration.js) uses a fresh `lab_test_<uuid>` database, generates the client, deploys migrations and removes the database in a finally block. It ignores the application's DATABASE_URL when choosing its target. The test account needs CREATEDB. To use another local PostgreSQL instance, set TEST_DATABASE_URL in the shell. The runner accepts loopback addresses without URL parameters. A forced process kill can leave its test database behind.
 

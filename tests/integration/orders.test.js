@@ -2,6 +2,8 @@ import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
 // Refuse direct execution against a developer's application database.
 const url = new URL(process.env.DATABASE_URL ?? "postgresql://invalid/invalid");
@@ -11,6 +13,12 @@ assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
 const { default: app } = await import("../../src/app.js");
 const { default: prisma } = await import("../../src/lib/prisma.js");
 const { runRetryCycle } = await import("../../src/workers/retryWorker.js");
+const {
+  getPartnerConfirmation,
+  partnerOperationKey,
+  sendOrderToExternalSystem,
+} = await import("../../src/services/integrationService.js");
+const runNode = promisify(execFile);
 const testKey = randomUUID();
 const authHeaders = { "X-API-Key": testKey };
 let server, base;
@@ -25,6 +33,7 @@ after(async () => {
   await prisma.$disconnect();
 });
 beforeEach(async () => {
+  await prisma.partnerAcceptance.deleteMany();
   await prisma.integrationAttempt.deleteMany();
   await prisma.order.deleteMany();
 });
@@ -46,6 +55,99 @@ async function create(id) {
   return result.body.order;
 }
 const processPath = id => "/api/orders/" + id + "/process";
+
+test("partner acceptance survives a process restart and can be read by key", async () => {
+  const order = await create("persistent-RETRY");
+  const key = partnerOperationKey(order.id);
+  assert.equal(await getPartnerConfirmation(key), null);
+  await assert.rejects(sendOrderToExternalSystem(order), { retryable: true });
+  assert.equal(await getPartnerConfirmation(key), null);
+  const original = await sendOrderToExternalSystem(order);
+  assert.deepEqual(original, { accepted: true, externalReference: "EXT-persistent-RETRY" });
+
+  const script = `
+    import prisma from "./src/lib/prisma.js";
+    import { getPartnerConfirmation, sendOrderToExternalSystem } from "./src/services/integrationService.js";
+    try {
+      const [key, payload] = process.argv.slice(1);
+      const confirmation = await getPartnerConfirmation(key);
+      const replay = await sendOrderToExternalSystem(JSON.parse(payload));
+      console.log(JSON.stringify({ confirmation, replay }));
+    } finally {
+      await prisma.$disconnect();
+    }
+  `;
+  const { stdout } = await runNode(process.execPath, [
+    "--input-type=module", "--eval", script, key, JSON.stringify(order),
+  ]);
+  assert.deepEqual(JSON.parse(stdout.trim()), { confirmation: original, replay: original });
+  assert.equal(await prisma.partnerAcceptance.count(), 1);
+});
+
+test("concurrent partner submissions share one acceptance despite local metadata changes", async () => {
+  const order = await create("parallel-partner");
+  const original = { accepted: true, externalReference: "EXT-parallel-partner" };
+  const results = await Promise.all(Array.from({ length: 10 }, (_, index) =>
+    sendOrderToExternalSystem({
+      ...order,
+      status: index % 2 ? "FAILED" : "PROCESSING",
+      updatedAt: new Date(index),
+    })
+  ));
+  assert.deepEqual(results, Array(10).fill(original));
+  assert.deepEqual(await getPartnerConfirmation(partnerOperationKey(order.id)), original);
+  assert.equal(await prisma.partnerAcceptance.count(), 1);
+});
+
+test("conflicting concurrent payloads cannot overwrite the winning acceptance", async () => {
+  const order = await create("partner-conflict");
+  const changed = { ...order, amountCents: order.amountCents + 1 };
+  const results = await Promise.allSettled([order, changed].map(sendOrderToExternalSystem));
+  const winner = results.findIndex(result => result.status === "fulfilled");
+  assert.notEqual(winner, -1);
+
+  const conflict = results[1 - winner];
+  assert.equal(conflict.status, "rejected");
+  assert.equal(conflict.reason.message, "Partner operation key already used with different data");
+  assert.equal(conflict.reason.retryable, false);
+  const confirmation = results[winner].value;
+  assert.deepEqual(await sendOrderToExternalSystem([order, changed][winner]), confirmation);
+  assert.deepEqual(await getPartnerConfirmation(partnerOperationKey(order.id)), confirmation);
+  assert.equal(await prisma.partnerAcceptance.count(), 1);
+});
+
+test("partner acceptance persists when local completion rolls back", async () => {
+  const order = await create("partner-accepted-before-local-failure");
+  await prisma.$executeRaw`
+    CREATE FUNCTION reject_test_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.status = 'COMPLETED' THEN
+        RAISE EXCEPTION 'injected completion failure';
+      END IF;
+      RETURN NEW;
+    END
+    $$
+  `;
+  await prisma.$executeRaw`
+    CREATE TRIGGER reject_test_completion BEFORE UPDATE ON orders
+    FOR EACH ROW EXECUTE FUNCTION reject_test_completion()
+  `;
+  try {
+    const response = await fetch(base + processPath(order.id), { method: "POST", headers: authHeaders });
+    assert.equal(response.status, 500);
+    await response.text();
+
+    const persisted = await storedOrderWithAttempts(order.id);
+    assert.equal(persisted.status, "PROCESSING");
+    assert.deepEqual(persisted.integrationAttempts.map(attempt => attempt.status), ["STARTED"]);
+    assert.deepEqual(await getPartnerConfirmation(partnerOperationKey(order.id)), {
+      accepted: true, externalReference: "EXT-partner-accepted-before-local-failure",
+    });
+  } finally {
+    await prisma.$executeRaw`DROP TRIGGER reject_test_completion ON orders`;
+    await prisma.$executeRaw`DROP FUNCTION reject_test_completion()`;
+  }
+});
 
 test("health is public without an API key", async () => {
   assert.deepEqual(await request("/health", undefined, {}), { status: 200, body: { status: "ok" } });
@@ -150,6 +252,7 @@ test("permanent failure records an error and blocks both callers", async () => {
   assert.equal(attempts.length, 1);
   assert.equal(attempts[0].status, "FAILED");
   assert.equal(attempts[0].errorMessage, "External system rejected order");
+  assert.equal(await getPartnerConfirmation(partnerOperationKey(order.id)), null);
 });
 test("worker skips future retries and processes due retries once", async () => {
   const order = await create("temporary-RETRY");
