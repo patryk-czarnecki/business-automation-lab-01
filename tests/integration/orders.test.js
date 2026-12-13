@@ -288,11 +288,33 @@ test("order validation reports root errors and preserves field errors", async ()
   assert.equal(await prisma.order.count(), 0);
 });
 
+test("order text fields reject NUL before attempting to write to PostgreSQL", async (t) => {
+  const order = prisma.order;
+  const createOrder = order.create;
+  const unexpectedWrite = t.mock.fn(() => {
+    throw new Error("NUL reached the database write");
+  });
+  order.create = unexpectedWrite;
+  try {
+    for (const field of ["externalId", "customerName"]) {
+      const result = await request("/api/orders", { ...data(), [field]: "Łódź\u0000Test" });
+      assert.deepEqual(result, {
+        status: 400,
+        body: { message: "Invalid order data", errors: { [field]: ["NUL characters are not allowed"] } },
+      }, field);
+      assert.equal(unexpectedWrite.mock.callCount(), 0, field);
+    }
+  } finally {
+    order.create = createOrder;
+  }
+  assert.equal(await prisma.order.count(), 0);
+});
+
 test("order text fields accept their exact limits and reject one character more", async () => {
   const email = size => "a".repeat(64) + "@" + "b".repeat(63) + "." + "c".repeat(63) + "." + "d".repeat(size - 193);
   const fields = {
-    externalId: ["a".repeat(100), "a".repeat(101)],
-    customerName: ["b".repeat(200), "b".repeat(201)],
+    externalId: ["ł".repeat(100), "ł".repeat(101)],
+    customerName: ["ż".repeat(200), "ż".repeat(201)],
     customerEmail: [email(254), email(255)],
   };
   for (const [field, [, oversized]] of Object.entries(fields)) {

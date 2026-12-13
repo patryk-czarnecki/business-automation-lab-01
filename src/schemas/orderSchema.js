@@ -21,13 +21,18 @@ export function readOrderNumber(key, value, context) {
   return value;
 }
 
+const hasNoNul = value => !value.includes("\u0000");
+const nulError = { error: "NUL characters are not allowed" };
+
 export const orderSchema = z.object({
   externalId: z.string().trim().min(1, {
     error: "External ID is required",
-  }).max(100, { error: "External ID must be at most 100 characters" }),
+  }).max(100, { error: "External ID must be at most 100 characters" })
+    .refine(hasNoNul, nulError),
   customerName: z.string().trim().min(1, {
     error: "Customer name is required",
-  }).max(200, { error: "Customer name must be at most 200 characters" }),
+  }).max(200, { error: "Customer name must be at most 200 characters" })
+    .refine(hasNoNul, nulError),
   customerEmail: z.email({
     error: "Invalid email address",
   }).max(254, { error: "Customer email must be at most 254 characters" }),

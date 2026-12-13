@@ -72,6 +72,8 @@ Order IDs in the URL must use decimal digits and represent a value from 1 throug
 | `customerName` | 200 characters after trimming |
 | `customerEmail` | 254 characters, with email format validation |
 
+External IDs and customer names support Unicode text and reject the NUL character.
+
 Order routes accept JSON request bodies up to 100 KiB. API errors are JSON objects with a `message`. Order validation errors include an `errors` map for field errors and a `formErrors` list when the entire body is invalid, such as a JSON array sent where an object is required. Malformed JSON returns 400, an oversized body returns 413, and an unknown route returns 404. Unexpected errors return 500 with a generic message. Responses omit stack traces and internal database details.
 
 ## Amounts
