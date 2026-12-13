@@ -1,24 +1,23 @@
 import prisma from "../lib/prisma.js";
 import { processOrder } from "../services/orderService.js";
+import { MAX_ATTEMPTS } from "../services/retryPolicy.js";
 
 const BATCH_SIZE = 10;
 
 export const runRetryCycle = async () => {
-  const dueOrders = await prisma.order.findMany({
-    where: {
-      status: "FAILED",
-      nextRetryAt: {
-        lte: new Date(),
-      },
-    },
-    orderBy: {
-      nextRetryAt: "asc",
-    },
-    take: BATCH_SIZE,
-    select: {
-      id: true,
-    },
-  });
+  const dueOrders = await prisma.$queryRaw`
+    SELECT orders.id
+    FROM orders
+    WHERE orders.status = 'FAILED'
+      AND orders."nextRetryAt" <= ${new Date()}
+      AND (
+        SELECT COUNT(*)
+        FROM integration_attempts
+        WHERE "orderId" = orders.id
+      ) < ${MAX_ATTEMPTS}
+    ORDER BY orders."nextRetryAt", orders.id
+    LIMIT ${BATCH_SIZE}
+  `;
 
   for (const order of dueOrders) {
     try {

@@ -70,12 +70,16 @@ Amounts such as 0.001, 1.005 and 21474836.48 return HTTP 400 with `message: "Inv
 
 ## Processing and retries
 
-| Caller | Eligible orders | Timing and limits |
-| --- | --- | --- |
-| Manual processing endpoint | RECEIVED or FAILED | Starts immediately. A caller can retry before a scheduled time, after a permanent failure or after the automatic budget is used. There is no separate manual cap. |
-| Retry worker | FAILED with a due nextRetryAt | Polls every 10 seconds, up to 10 orders per cycle. A retryable failure schedules 30 seconds after attempt one and 120 seconds after attempt two. From attempt three onward, no further retry is scheduled. All recorded attempts count, including manual attempts. |
+| Caller | When an order can be processed |
+| --- | --- |
+| Manual processing endpoint | A RECEIVED order can start immediately. A FAILED order must satisfy the retry policy below. |
+| Retry worker | Checks FAILED orders with a due retry time every 10 seconds, up to 10 orders per cycle. The same retry policy applies. |
 
-The initial attempt is manual. A conditional database update claims the order, so concurrent callers cannot both start the same eligible attempt. The simulator rejects IDs ending in `-FAIL` permanently and fails once for `-RETRY`. Its memory of that first failure is lost on restart. A permanent failure leaves nextRetryAt empty. A successful attempt clears it. [Processing service](src/services/orderService.js) · [Retry policy](src/services/retryPolicy.js) · [Worker](src/workers/retryWorker.js)
+A FAILED order can be retried only when nextRetryAt is set and due and fewer than three attempts have been recorded. The three attempts include the initial attempt and any manual or worker retries. A retryable failure schedules a retry after 30 seconds for the first attempt and 120 seconds for the second. A permanent failure or a failed third attempt leaves nextRetryAt empty. A successful attempt clears it.
+
+The claim transaction locks the order row, checks eligibility, and records the new attempt together with PROCESSING. If the worker and a manual request compete for the same retry, only one can claim it. If an existing order is ineligible, the manual endpoint returns HTTP 409 without changing the order or creating an attempt.
+
+The simulator rejects IDs ending in `-FAIL` permanently and fails once for `-RETRY`. Its memory of that first failure is lost on restart. [Processing service](src/services/orderService.js) · [Retry policy](src/services/retryPolicy.js) · [Worker](src/workers/retryWorker.js)
 
 ### If the process stops mid-attempt
 
