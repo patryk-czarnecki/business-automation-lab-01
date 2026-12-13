@@ -89,11 +89,19 @@ The simulator commits acceptance before returning success. A unique constraint a
 
 On a new submission, IDs ending in `-FAIL` still produce a permanent failure. IDs ending in `-RETRY` still simulate a temporary failure on the first attempt in a given process. That failure marker lives in memory. An acceptance already stored in PostgreSQL takes precedence after restart. [Partner simulator](src/services/integrationService.js)
 
-### If the process stops mid-attempt
+### Recovering an interrupted attempt
 
-The first transaction records PROCESSING and a STARTED attempt together. The simulator call happens after that commit. A second transaction records the outcome. A stop between commits can therefore leave the order in PROCESSING, whether the partner received the request or not. The worker skips it and the manual endpoint returns 409. Restarting the process does not resolve it.
+Use one running instance of the lab. Startup recovery runs once, before the HTTP listener and the retry worker start. Stop the old instance before starting another. The lab has no coordination between running instances.
 
-Only a known integration error records a failed attempt. An unexpected database error during submission leaves the order in PROCESSING and its attempt in STARTED, with no scheduled retry. An unfinished local attempt can have a committed entry in the simulator's acceptance register. The lookup can verify that entry. Recovery of PROCESSING orders is a separate step. Existing completed orders from before the migration have no backfilled partner confirmation.
+The claim transaction saves PROCESSING with a STARTED attempt in PREPARED. The sender must commit an atomic change from PREPARED to DISPATCHING before calling the simulator. The same transition is used during normal processing and startup recovery.
+
+| Persisted stage on startup | Recovery action |
+| --- | --- |
+| PREPARED | Resume the same attempt. Only the caller that changes its stage to DISPATCHING sends the order. |
+| DISPATCHING or a legacy attempt with no stage | Look up the key in the partner register and verify the payload hash. A match completes the same attempt and the order in one transaction without sending again. |
+| Missing, mismatched, or unreadable confirmation | Leave the attempt open in STARTED and the order in PROCESSING. Log the order ID, attempt ID, and reason for investigation. |
+
+Attempt age never authorizes a send. Recovery uses the existing attempt and preserves the three-attempt budget and retry delays. A known retryable integration error during a resumed send follows the existing retry policy. An unexpected database error leaves the attempt open. The migration leaves the stage of older attempts empty, and older orders without a register entry can require manual investigation.
 
 ## Tests and CI
 
@@ -106,7 +114,7 @@ npm run test:unit
 npm run test:integration
 ```
 
-The [unit tests](tests/unit/domain.test.js) check order validation and retry delays. The [integration tests](tests/integration/orders.test.js) exercise HTTP and read persisted orders and attempts from PostgreSQL. They cover exact cents, rejected writes, concurrent duplicates and claims, rollback on a failed attempt insert, manual and scheduled retries, and an unfinished claim. They also verify partner acceptance across processes, concurrent submissions, conflicting payloads, and rollback of local completion.
+The [unit tests](tests/unit/domain.test.js) check order validation and retry delays. The [integration tests](tests/integration/orders.test.js) exercise HTTP and read persisted orders and attempts from PostgreSQL. They cover exact cents, rejected writes, concurrent duplicates and claims, rollback on a failed attempt insert, manual and scheduled retries, and an unfinished claim. They also verify partner acceptance across processes, concurrent submissions, conflicting payloads, and rollback of local completion. Startup tests cover prepared, confirmed, legacy, and uncertain attempts. A concurrency test checks that parallel recovery sends a prepared attempt once.
 
 The [runner](scripts/test-integration.js) uses a fresh `lab_test_<uuid>` database, generates the client, deploys migrations and removes the database in a finally block. It ignores the application's DATABASE_URL when choosing its target. The test account needs CREATEDB. To use another local PostgreSQL instance, set TEST_DATABASE_URL in the shell. The runner accepts loopback addresses without URL parameters. A forced process kill can leave its test database behind.
 

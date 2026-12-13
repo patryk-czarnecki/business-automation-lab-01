@@ -47,11 +47,17 @@ enum IntegrationAttemptStatus {
   FAILED
 }
 
+enum IntegrationDispatchPhase {
+  PREPARED
+  DISPATCHING
+}
+
 model IntegrationAttempt {
   id                Int                      @id @default(autoincrement())
   orderId           Int
   order             Order                    @relation(fields: [orderId], references: [id])
   status            IntegrationAttemptStatus @default(STARTED)
+  dispatchPhase     IntegrationDispatchPhase?
   errorMessage      String?
   externalReference String?
   startedAt         DateTime                 @default(now())
