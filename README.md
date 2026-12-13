@@ -25,7 +25,7 @@ test -e .env || cp .env.example .env
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Check .env and any DATABASE_URL already set in your shell. Shell variables take precedence. The [example](.env.example) targets the disposable business_lab database on 127.0.0.1:55432. Confirm this target before applying migrations.
+Check .env and any DATABASE_URL already set in your shell. Shell variables take precedence. The [example](.env.example) targets the disposable business_lab database on 127.0.0.1:55432. Confirm this target before applying migrations. Set `ORDER_API_KEY` to a private random value in the local `.env` file or in the shell before starting the API.
 
 ```sh
 npm run db:up
@@ -39,7 +39,7 @@ Compose waits for PostgreSQL to become healthy. Prisma deploys the [committed mi
 
 ## Try an order
 
-Set `ORDER_API_KEY` to a private random value in the local `.env` file or in the shell that starts the API. Restart the API after changing the value. Every request under `/api/orders` must send the same value in the `X-API-Key` header. Missing and incorrect keys return HTTP 401. An unset or blank `ORDER_API_KEY` locks order routes. `GET /health` is public.
+Restart the API after changing `ORDER_API_KEY`. Every request under `/api/orders` must send the same value in the `X-API-Key` header. Missing and incorrect keys return HTTP 401. An unset or blank `ORDER_API_KEY` locks order routes. `GET /health` is public.
 
 In a second shell, load the same key into the `ORDER_API_KEY` environment variable. The [REST Client examples](requests/orders.http) read that variable from the editor process. From the shell, run the following:
 
@@ -61,6 +61,45 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($order.i
 ```
 
 Creation returns 201 and a RECEIVED order. Submit the same externalId and data again for 200 and the original order. A different payload with that ID returns 409. To start processing from any client, POST to `/api/orders/<id>/process` using the returned numeric ID. Use `GET /api/orders/<id>` to read the result. The health endpoint checks HTTP availability only.
+
+## Demo a temporary failure and automatic retry
+
+Run this demo on a separate local lab database with fictional data. For a separate Compose volume, set `COMPOSE_PROJECT_NAME=lab-demo` before `npm run db:up` and use the same project name for `npm run db:down`. Port 55432 must be free.
+
+Keep the API running in one terminal and load the same `ORDER_API_KEY` into a second shell. Generate a unique external ID ending in `-RETRY` and submit the same body twice:
+
+```sh
+demo_ref="DEMO-$(node -p 'require("node:crypto").randomUUID()')-RETRY"
+demo_body=$(printf '{"externalId":"%s","customerName":"Example Company","customerEmail":"demo@example.test","amount":12.34,"currency":"PLN"}' "$demo_ref")
+
+for submission in 1 2; do
+  curl -sS -i http://localhost:3000/api/orders \
+    -H "X-API-Key: ${ORDER_API_KEY}" -H 'Content-Type: application/json' \
+    --data "$demo_body"
+  printf '\n'
+done
+```
+
+The first POST returns **201** with `order.status: "RECEIVED"` and `order.amountCents: 1234`. The second returns **200** with the same `order.id`.
+
+Replace `PASTE_ORDER_ID_HERE` with that numeric ID, then start processing once:
+
+```sh
+demo_order_id='PASTE_ORDER_ID_HERE'
+curl -sS -i -X POST "http://localhost:3000/api/orders/${demo_order_id}/process" \
+  -H "X-API-Key: ${ORDER_API_KEY}"
+```
+
+Expect **502** with `order.status: "FAILED"` and a populated `order.nextRetryAt`. The simulator's temporary failure schedules a retry after 30 seconds. The worker polls every 10 seconds. Around 40 seconds after the failure, check the order:
+
+```sh
+curl -sS -i "http://localhost:3000/api/orders/${demo_order_id}" \
+  -H "X-API-Key: ${ORDER_API_KEY}"
+```
+
+Expect **200** with `order.status: "COMPLETED"` and `order.nextRetryAt: null`. If it is still pending, repeat the GET. Keep the same server process running throughout the demo so the simulator remembers the first failure. To run the demo again, regenerate `demo_ref` by starting from the first block. Existing demo orders can stay in the local database.
+
+The restart integration test covers recovery separately. It stages an interrupted attempt with a stored partner acceptance, starts a new server process, and verifies that the same attempt completes with zero sends. [Restart test](tests/integration/orders.test.js#L745)
 
 ## List orders by page
 
