@@ -101,7 +101,7 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
 
     const processingOrder = await tx.order.update({
       where: { id },
-      data: { status: "PROCESSING" },
+      data: { status: "PROCESSING", nextRetryAt: null },
     });
 
     const attempt = await tx.integrationAttempt.create({
@@ -143,6 +143,11 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
   try {
     integrationResult = await sendOrderToExternalSystem(processingOrder);
   } catch (error) {
+    // An unexpected error can occur after the partner has accepted the order.
+    if (!(error instanceof IntegrationError)) {
+      throw error;
+    }
+
     const failedOrder = await prisma.$transaction(async (tx) => {
       const attemptNumber = await tx.integrationAttempt.count({
         where: {
@@ -150,9 +155,7 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
         },
       });
 
-      const canRetry = error instanceof IntegrationError && error.retryable;
-
-      const nextRetryAt = canRetry ? calculateNextRetryAt(attemptNumber) : null;
+      const nextRetryAt = error.retryable ? calculateNextRetryAt(attemptNumber) : null;
 
       await tx.integrationAttempt.update({
         where: {
@@ -160,10 +163,7 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
         },
         data: {
           status: "FAILED",
-          errorMessage:
-            error instanceof Error
-              ? error.message
-              : "Unknown integration error",
+          errorMessage: error.message,
           finishedAt: new Date(),
         },
       });

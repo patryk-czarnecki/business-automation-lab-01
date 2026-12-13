@@ -93,7 +93,7 @@ On a new submission, IDs ending in `-FAIL` still produce a permanent failure. ID
 
 The first transaction records PROCESSING and a STARTED attempt together. The simulator call happens after that commit. A second transaction records the outcome. A stop between commits can therefore leave the order in PROCESSING, whether the partner received the request or not. The worker skips it and the manual endpoint returns 409. Restarting the process does not resolve it.
 
-An unfinished local attempt can have a committed entry in the simulator's acceptance register. The lookup can verify that entry. Recovery of PROCESSING orders is a separate step. Existing completed orders from before the migration have no backfilled partner confirmation.
+Only a known integration error records a failed attempt. An unexpected database error during submission leaves the order in PROCESSING and its attempt in STARTED, with no scheduled retry. An unfinished local attempt can have a committed entry in the simulator's acceptance register. The lookup can verify that entry. Recovery of PROCESSING orders is a separate step. Existing completed orders from before the migration have no backfilled partner confirmation.
 
 ## Tests and CI
 

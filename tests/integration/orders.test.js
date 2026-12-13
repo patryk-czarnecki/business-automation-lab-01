@@ -116,6 +116,47 @@ test("conflicting concurrent payloads cannot overwrite the winning acceptance", 
   assert.equal(await prisma.partnerAcceptance.count(), 1);
 });
 
+test("a database read error after partner acceptance leaves the retry open", async (t) => {
+  const order = await create("partner-read-error-RETRY");
+  const key = partnerOperationKey(order.id);
+  const expected = { accepted: true, externalReference: "EXT-partner-read-error-RETRY" };
+
+  const first = await request(processPath(order.id), {});
+  assert.equal(first.status, 502);
+  assert.ok(first.body.order.nextRetryAt);
+  await prisma.order.update({ where: { id: order.id }, data: { nextRetryAt: new Date(0) } });
+
+  let confirmationAtFailure;
+  const acceptance = prisma.partnerAcceptance;
+  const read = acceptance.findUniqueOrThrow;
+  const failRead = t.mock.fn(async () => {
+    confirmationAtFailure = await getPartnerConfirmation(key);
+    // Force a real PostgreSQL error at the post-insert read boundary.
+    return prisma.$queryRaw`SELECT 1 / 0`;
+  });
+  acceptance.findUniqueOrThrow = failRead;
+  let response;
+  try {
+    response = await fetch(base + processPath(order.id), { method: "POST", headers: authHeaders });
+    await response.text();
+  } finally {
+    acceptance.findUniqueOrThrow = read;
+  }
+
+  assert.equal(failRead.mock.callCount(), 1);
+  assert.deepEqual(confirmationAtFailure, expected);
+  assert.equal(response.status, 500);
+  assert.deepEqual(await getPartnerConfirmation(key), expected);
+  const persisted = await storedOrderWithAttempts(order.id);
+  assert.equal(persisted.status, "PROCESSING");
+  assert.equal(persisted.nextRetryAt, null);
+  assert.deepEqual(persisted.integrationAttempts.map(attempt => attempt.status), ["FAILED", "STARTED"]);
+  const openAttempt = persisted.integrationAttempts[1];
+  assert.equal(openAttempt.finishedAt, null);
+  assert.equal(openAttempt.externalReference, null);
+  assert.equal(openAttempt.errorMessage, null);
+});
+
 test("partner acceptance persists when local completion rolls back", async () => {
   const order = await create("partner-accepted-before-local-failure");
   await prisma.$executeRaw`
