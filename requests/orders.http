@@ -30,9 +30,19 @@ Content-Type: application/json
   "currency": "ZIEMNIAK"
 }
 
-### Get all orders
+### List orders (first page, default limit 20)
 
 GET http://localhost:3000/api/orders
+X-API-Key: {{$processEnv ORDER_API_KEY}}
+
+### List orders with a page size of two
+# @name firstOrdersPage
+GET http://localhost:3000/api/orders?limit=2
+X-API-Key: {{$processEnv ORDER_API_KEY}}
+
+### List the next page
+# Run only if firstOrdersPage returned a non-null nextCursor.
+GET http://localhost:3000/api/orders?limit=2&cursor={{firstOrdersPage.response.body.$.nextCursor}}
 X-API-Key: {{$processEnv ORDER_API_KEY}}
 
 ### Get order by ID

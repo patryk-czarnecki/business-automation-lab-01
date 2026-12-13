@@ -62,6 +62,17 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:3000/api/orders/$($order.i
 
 Creation returns 201 and a RECEIVED order. Submit the same externalId and data again for 200 and the original order. A different payload with that ID returns 409. To start processing from any client, POST to `/api/orders/<id>/process` using the returned numeric ID. Use `GET /api/orders/<id>` to read the result. The health endpoint checks HTTP availability only.
 
+## List orders by page
+
+`GET /api/orders` returns up to 20 orders by default. Use `limit` to request an integer from 1 to 100. Orders are sorted by creation time, newest first. Orders with the same creation time are sorted by descending ID.
+
+```sh
+curl --fail 'http://localhost:3000/api/orders?limit=2' \
+  -H "X-API-Key: ${ORDER_API_KEY}"
+```
+
+The response contains `orders` and `nextCursor`. If `nextCursor` is a string, pass it unchanged as `cursor` on the next request, for example `GET /api/orders?limit=2&cursor=<nextCursor>`. A null cursor means the list has ended, including when there are no orders. The cursor identifies a position in the sort order. Invalid, repeated or unsupported query parameters return JSON with HTTP 400. [REST Client examples](requests/orders.http)
+
 ## Order validation and API errors
 
 Order IDs in the URL must use decimal digits and represent a value from 1 through 2147483647. Leading zeros are accepted. Invalid IDs return HTTP 400 before looking up an order. A valid ID with no matching order returns HTTP 404.

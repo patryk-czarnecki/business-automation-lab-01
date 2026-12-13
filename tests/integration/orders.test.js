@@ -235,6 +235,86 @@ test("valid API key allows a persisted order round-trip", async () => {
   assert.equal((await request("/api/orders/" + order.id)).body.order.id, order.id);
   assert.equal((await request("/api/orders")).body.orders.length, 1);
 });
+async function seedOrders(timestamps) {
+  return prisma.order.createManyAndReturn({
+    data: timestamps.map((createdAt, index) => {
+      const { amount, ...order } = data(`page-${index}`);
+      return { ...order, amountCents: 1234, createdAt };
+    }),
+  });
+}
+
+test("order listing defaults to 20 and applies the limit in the database", async (t) => {
+  await seedOrders(Array(102).fill(new Date("2026-01-02T00:00:00Z")));
+  const delegate = prisma.order;
+  const original = delegate.findMany;
+  const findMany = t.mock.fn(args => original(args));
+  delegate.findMany = findMany;
+  try {
+    for (const [query, expected] of [["", 20], ["?limit=1", 1], ["?limit=100", 100]]) {
+      const page = await request("/api/orders" + query);
+      assert.equal(page.status, 200);
+      assert.equal(page.body.orders.length, expected);
+      assert.ok(page.body.nextCursor);
+    }
+    assert.deepEqual(findMany.mock.calls.map(call => call.arguments[0].take), [21, 2, 101]);
+  } finally {
+    delegate.findMany = original;
+  }
+});
+
+test("invalid limits and cursors return JSON 400", async () => {
+  const validTime = "2026-01-02T00:00:00.000Z";
+  const token = value => Buffer.from(value).toString("base64url");
+  for (const [parameter, queries] of Object.entries({
+    limit: ["limit=", "limit=0", "limit=101", "limit=-1", "limit=1.5", "limit=1e1", "limit=1&limit=2"],
+    cursor: [
+      "cursor=", "cursor=not-a-cursor!", "cursor=" + token("not-an-order-cursor"),
+      "cursor=" + token(`${validTime}|2147483648`),
+      "cursor=" + token("2026-02-30T00:00:00.000Z|1"),
+      "cursor=" + token(`${validTime}|1`) + "%3D",
+      "cursor=" + token(`${validTime}|1`) + "&cursor=" + token(`${validTime}|2`),
+    ],
+  })) {
+    for (const query of queries) {
+      const res = await request("/api/orders?" + query);
+      assert.equal(res.status, 400, query);
+      assert.equal(res.body.message, "Invalid pagination parameters", query);
+      assert.ok(res.body.errors[parameter]?.length, query);
+    }
+  }
+  assert.equal((await request("/api/orders?limit%5B%5D=2")).status, 400);
+});
+
+test("the order list ends with a null cursor for empty and final pages", async () => {
+  assert.deepEqual(await request("/api/orders"), { status: 200, body: { orders: [], nextCursor: null } });
+  const order = await create("only-order");
+  const page = await request("/api/orders?limit=1");
+  assert.deepEqual(page, { status: 200, body: { orders: [order], nextCursor: null } });
+});
+
+test("pagination follows creation time then descending IDs without repeating timestamp ties", async () => {
+  const newest = new Date("2026-03-01T00:00:00Z");
+  const tied = new Date("2026-02-01T00:00:00Z");
+  const oldest = new Date("2026-01-01T00:00:00Z");
+  const seeded = await seedOrders([newest, tied, tied, tied, tied, oldest]);
+  const expected = seeded.sort((left, right) => right.createdAt - left.createdAt || right.id - left.id);
+  const loaded = [];
+  let cursor = null;
+  for (let pageIndex = 0; pageIndex < 3; pageIndex++) {
+    const query = new URLSearchParams({ limit: "2" });
+    if (cursor) query.set("cursor", cursor);
+    const page = await request("/api/orders?" + query);
+    assert.equal(page.status, 200);
+    assert.equal(page.body.orders.length, 2);
+    loaded.push(...page.body.orders.map(order => order.id));
+    cursor = page.body.nextCursor;
+    if (pageIndex < 2) assert.ok(cursor);
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(loaded, expected.map(order => order.id));
+});
+
 test("concurrent duplicate creation persists one order; conflicting payload is rejected", async () => {
   const results = await Promise.all(Array.from({ length: 10 }, () => request("/api/orders", data("duplicate"))));
   assert.equal(results.filter(r => r.status === 201).length, 1);
