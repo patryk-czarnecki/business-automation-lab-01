@@ -2,7 +2,8 @@ import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 // Refuse direct execution against a developer's application database.
@@ -12,6 +13,7 @@ assert.equal(url.pathname, "/" + process.env.LAB_TEST_DATABASE);
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
 const { default: app } = await import("../../src/app.js");
 const { default: prisma } = await import("../../src/lib/prisma.js");
+const { recoverOpenAttempts } = await import("../../src/services/orderRecovery.js");
 const { runRetryCycle } = await import("../../src/workers/retryWorker.js");
 const {
   getPartnerConfirmation,
@@ -463,4 +465,196 @@ test("an unfinished claim stays pending across worker and manual processing", as
   assert.equal(stored.status, "PROCESSING");
   assert.deepEqual(stored.integrationAttempts.map(a => a.status), ["STARTED"]);
   assert.equal(stored.integrationAttempts[0].finishedAt, null);
+});
+
+async function stageInterruptedOrder(externalId, dispatchPhase, previousFailures = 0) {
+  const order = await create(externalId);
+  const processing = await prisma.order.update({
+    where: { id: order.id },
+    data: {
+      status: "PROCESSING",
+      integrationAttempts: {
+        create: [
+          ...Array.from({ length: previousFailures }, () => ({
+            status: "FAILED",
+            finishedAt: new Date(0),
+          })),
+          { dispatchPhase, startedAt: new Date(0) },
+        ],
+      },
+    },
+  });
+  return processing;
+}
+
+async function startAndStopLab(onListening) {
+  const child = spawn(process.execPath, ["src/server.js"], {
+    env: { ...process.env, PORT: "0" },
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 10_000,
+  });
+  const closed = once(child, "close");
+  let diagnostics = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { diagnostics += chunk; });
+  const lines = createInterface({ input: child.stdout });
+  try {
+    let port;
+    for await (const line of lines) {
+      const match = /^Server running on http:\/\/localhost:(\d+)$/.exec(line);
+      if (match) {
+        port = match[1];
+        break;
+      }
+    }
+    assert.ok(port, "Lab did not start: " + diagnostics);
+    await onListening(port);
+  } finally {
+    child.kill();
+    await closed;
+  }
+  return diagnostics;
+}
+
+test("startup dispatches the same PREPARED attempt before accepting HTTP", async () => {
+  const order = await stageInterruptedOrder("restart-prepared", "PREPARED", 2);
+  const before = await storedOrderWithAttempts(order.id);
+
+  await startAndStopLab(async (port) => {
+    const response = await fetch(`http://127.0.0.1:${port}/api/orders/${order.id}`, { headers: authHeaders });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).order.status, "COMPLETED");
+    const after = await storedOrderWithAttempts(order.id);
+    assert.deepEqual(after.integrationAttempts.slice(0, 2), before.integrationAttempts.slice(0, 2));
+    assert.deepEqual(after.integrationAttempts.map(attempt => attempt.id),
+      before.integrationAttempts.map(attempt => attempt.id));
+    assert.equal(after.integrationAttempts[2].status, "SUCCEEDED");
+    assert.equal(after.integrationAttempts[2].dispatchPhase, "DISPATCHING");
+    assert.ok(after.integrationAttempts[2].finishedAt);
+  });
+  assert.equal(await prisma.partnerAcceptance.count(), 1);
+});
+
+test("resuming the third attempt still exhausts the retry budget after a temporary failure", async () => {
+  const order = await stageInterruptedOrder("restart-budget-RETRY", "PREPARED", 2);
+  const before = await storedOrderWithAttempts(order.id);
+
+  await startAndStopLab(async () => {
+    const stored = await storedOrderWithAttempts(order.id);
+    assert.equal(stored.status, "FAILED");
+    assert.equal(stored.nextRetryAt, null);
+    assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.id),
+      before.integrationAttempts.map(attempt => attempt.id));
+    assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.status), ["FAILED", "FAILED", "FAILED"]);
+    assert.equal(stored.integrationAttempts[2].errorMessage, "Temporary external system failure");
+    assert.equal(await getPartnerConfirmation(partnerOperationKey(order.id)), null);
+  });
+});
+
+for (const phase of ["DISPATCHING", null]) {
+  test(`startup reconciles accepted ${phase ?? "legacy"} attempts`, async () => {
+    const order = await stageInterruptedOrder(`restart-accepted-${phase}`, phase);
+    const before = await storedOrderWithAttempts(order.id);
+    const confirmation = await sendOrderToExternalSystem(order);
+    const acceptance = await prisma.partnerAcceptance.findUniqueOrThrow({
+      where: { operationKey: partnerOperationKey(order.id) },
+    });
+
+    await startAndStopLab(async () => {
+      const stored = await storedOrderWithAttempts(order.id);
+      assert.equal(stored.status, "COMPLETED");
+      assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.id), [before.integrationAttempts[0].id]);
+      assert.equal(stored.integrationAttempts[0].status, "SUCCEEDED");
+      assert.equal(stored.integrationAttempts[0].dispatchPhase, phase);
+      assert.equal(stored.integrationAttempts[0].externalReference, confirmation.externalReference);
+      assert.ok(stored.integrationAttempts[0].finishedAt);
+    });
+    assert.deepEqual(await prisma.partnerAcceptance.findMany(), [acceptance]);
+  });
+}
+
+test("startup leaves old uncertain dispatches and legacy attempts open", async () => {
+  const dispatching = await stageInterruptedOrder("restart-unconfirmed", "DISPATCHING");
+  const legacy = await stageInterruptedOrder("restart-legacy-unconfirmed", null);
+  const before = await Promise.all([dispatching, legacy].map(order => storedOrderWithAttempts(order.id)));
+
+  const diagnostics = await startAndStopLab(async () => {
+    for (const order of before) {
+      assert.deepEqual(await storedOrderWithAttempts(order.id), order);
+    }
+    assert.equal(await prisma.partnerAcceptance.count(), 0);
+  });
+  assert.equal(diagnostics.match(/missing_confirmation/g)?.length, 2);
+  assert.doesNotMatch(diagnostics, /restart-unconfirmed|restart-legacy-unconfirmed|Test Company|test@example.com/);
+});
+
+test("recovery leaves mismatched or unreadable confirmations pending and logs only IDs and reason", async (t) => {
+  const mismatched = await stageInterruptedOrder("mismatched", "DISPATCHING");
+  const unreadable = await stageInterruptedOrder("unreadable", "DISPATCHING");
+  await sendOrderToExternalSystem({ ...mismatched, amountCents: mismatched.amountCents + 1 });
+  await sendOrderToExternalSystem(unreadable);
+  const before = await Promise.all([mismatched, unreadable].map(order => storedOrderWithAttempts(order.id)));
+  const warn = t.mock.method(console, "warn", () => {});
+  const acceptance = prisma.partnerAcceptance;
+  const read = acceptance.findUnique;
+  acceptance.findUnique = args => args.where.operationKey === partnerOperationKey(unreadable.id)
+    ? prisma.$queryRaw`SELECT 1 / 0`
+    : read(args);
+  try {
+    await recoverOpenAttempts();
+  } finally {
+    acceptance.findUnique = read;
+  }
+
+  for (const order of before) {
+    assert.deepEqual(await storedOrderWithAttempts(order.id), order);
+  }
+  const diagnosticFields = warn.mock.calls.map(call => call.arguments[1]);
+  assert.equal(diagnosticFields.length, 2);
+  for (const [order, reason] of [[before[0], "payload_mismatch"], [before[1], "confirmation_read_failed"]]) {
+    assert.ok(diagnosticFields.some(diagnostic => {
+      assert.deepEqual(Object.keys(diagnostic).sort(), ["attemptId", "orderId", "reason"]);
+      return diagnostic.orderId === order.id &&
+        diagnostic.attemptId === order.integrationAttempts[0].id && diagnostic.reason === reason;
+    }));
+  }
+});
+
+test("parallel and repeated recovery dispatches a PREPARED attempt once", async (t) => {
+  const order = await stageInterruptedOrder("concurrent-recovery", "PREPARED");
+  const before = await storedOrderWithAttempts(order.id);
+  const orderDelegate = prisma.order;
+  const scan = orderDelegate.findMany;
+  const acceptance = prisma.partnerAcceptance;
+  const read = acceptance.findUnique;
+  // Both scans must observe PREPARED before either tries to dispatch.
+  const bothScanned = Promise.withResolvers();
+  let snapshots = 0;
+  orderDelegate.findMany = async args => {
+    const orders = await scan(args);
+    if (++snapshots === 2) bothScanned.resolve();
+    await bothScanned.promise;
+    return orders;
+  };
+  const trackedRead = t.mock.fn(async args => {
+    const attempt = await prisma.integrationAttempt.findUniqueOrThrow({
+      where: { id: before.integrationAttempts[0].id },
+    });
+    assert.equal(attempt.dispatchPhase, "DISPATCHING");
+    return read(args);
+  });
+  acceptance.findUnique = trackedRead;
+  try {
+    await Promise.all([recoverOpenAttempts(), recoverOpenAttempts()]);
+    await recoverOpenAttempts();
+  } finally {
+    orderDelegate.findMany = scan;
+    acceptance.findUnique = read;
+  }
+
+  assert.equal(trackedRead.mock.callCount(), 1);
+  const stored = await storedOrderWithAttempts(order.id);
+  assert.equal(stored.status, "COMPLETED");
+  assert.deepEqual(stored.integrationAttempts.map(attempt => attempt.id), [before.integrationAttempts[0].id]);
+  assert.equal(stored.integrationAttempts[0].status, "SUCCEEDED");
+  assert.equal(await prisma.partnerAcceptance.count(), 1);
 });

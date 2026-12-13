@@ -108,6 +108,7 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
       data: {
         orderId: id,
         status: "STARTED",
+        dispatchPhase: "PREPARED",
       },
     });
 
@@ -117,31 +118,41 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
     };
   }, { isolationLevel: "ReadCommitted" });
 
-  if (!claim) {
-    const currentOrder = await prisma.order.findUnique({
-      where: {
-        id,
-      },
-    });
-
-    if (!currentOrder) {
-      return {
-        outcome: "not_found",
-      };
+  if (claim) {
+    const result = await dispatchPreparedAttempt(claim.processingOrder, claim.attempt.id);
+    if (result) {
+      return result;
     }
-
-    return {
-      outcome: "invalid_status",
-      order: currentOrder,
-    };
   }
 
-  const { processingOrder, attempt } = claim;
+  const currentOrder = await getOrderById(id);
+  return currentOrder
+    ? { outcome: "invalid_status", order: currentOrder }
+    : { outcome: "not_found" };
+};
+
+export async function dispatchPreparedAttempt(order, attemptId) {
+  const { id } = order;
+  // This conditional UPDATE commits before the simulator is called.
+  const dispatched = await prisma.integrationAttempt.updateMany({
+    where: {
+      id: attemptId,
+      orderId: id,
+      status: "STARTED",
+      finishedAt: null,
+      dispatchPhase: "PREPARED",
+      order: { status: "PROCESSING" },
+    },
+    data: { dispatchPhase: "DISPATCHING" },
+  });
+  if (dispatched.count !== 1) {
+    return null;
+  }
 
   let integrationResult;
 
   try {
-    integrationResult = await sendOrderToExternalSystem(processingOrder);
+    integrationResult = await sendOrderToExternalSystem(order);
   } catch (error) {
     // An unexpected error can occur after the partner has accepted the order.
     if (!(error instanceof IntegrationError)) {
@@ -159,7 +170,7 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
 
       await tx.integrationAttempt.update({
         where: {
-          id: attempt.id,
+          id: attemptId,
         },
         data: {
           status: "FAILED",
@@ -185,32 +196,35 @@ export const processOrder = async (id, { scheduled = false } = {}) => {
     };
   }
 
-  const [, completedOrder] = await prisma.$transaction([
-    prisma.integrationAttempt.update({
+  return completeOpenAttempt(id, attemptId, integrationResult);
+}
+
+export async function completeOpenAttempt(orderId, attemptId, integration) {
+  return prisma.$transaction(async (tx) => {
+    const finalized = await tx.integrationAttempt.updateMany({
       where: {
-        id: attempt.id,
+        id: attemptId,
+        orderId,
+        status: "STARTED",
+        finishedAt: null,
+        OR: [{ dispatchPhase: "DISPATCHING" }, { dispatchPhase: null }],
+        order: { status: "PROCESSING" },
       },
       data: {
         status: "SUCCEEDED",
-        externalReference: integrationResult.externalReference,
+        externalReference: integration.externalReference,
         finishedAt: new Date(),
       },
-    }),
+    });
+    if (finalized.count !== 1) {
+      return null;
+    }
 
-    prisma.order.update({
-      where: {
-        id,
-      },
-      data: {
-        status: "COMPLETED",
-        nextRetryAt: null,
-      },
-    }),
-  ]);
+    const order = await tx.order.update({
+      where: { id: orderId, status: "PROCESSING" },
+      data: { status: "COMPLETED", nextRetryAt: null },
+    });
 
-  return {
-    outcome: "completed",
-    order: completedOrder,
-    integration: integrationResult,
-  };
-};
+    return { outcome: "completed", order, integration };
+  });
+}

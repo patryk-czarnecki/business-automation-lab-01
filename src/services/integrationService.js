@@ -38,6 +38,17 @@ export async function getPartnerConfirmation(operationKey) {
   return acceptance ? confirmation(acceptance) : null;
 }
 
+export async function verifyPartnerConfirmation(order) {
+  const acceptance = await findAcceptance(partnerOperationKey(order.id));
+  if (!acceptance) {
+    return { outcome: "missing_confirmation" };
+  }
+  if (acceptance.payloadHash !== hashPartnerPayload(order)) {
+    return { outcome: "payload_mismatch" };
+  }
+  return { outcome: "confirmed", integration: confirmation(acceptance) };
+}
+
 function confirmMatchingPayload(acceptance, payloadHash) {
   if (acceptance.payloadHash !== payloadHash) {
     throw new IntegrationError("Partner operation key already used with different data");
