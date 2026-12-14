@@ -31,3 +31,35 @@ jobs:
       - name: Dependency audit (advisory)
         continue-on-error: true
         run: npm audit
+  demo-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      DEMO_DB_PASSWORD: "00000000000000000000000000000001"
+      ORDER_API_KEY: compose-ci-only
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f compose.demo.yaml build migrate
+      - run: docker compose -f compose.demo.yaml up -d --wait --wait-timeout 120
+      - name: Complete an order through the demo gateway
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          const base = 'http://127.0.0.1:4173';
+          const page = await fetch(base);
+          assert.equal(page.status, 200);
+          assert.match(await page.text(), /Centrum automatyzacji/);
+          const options = { method: 'POST', headers: { 'X-Demo-Action': '1' } };
+          const opened = await fetch(base + '/demo-api/presentations', options);
+          assert.equal(opened.status, 201);
+          const { id } = await opened.json();
+          const response = await fetch(base + '/demo-api/presentations/' + id + '/orders/success', options);
+          assert.equal(response.status, 200);
+          const result = await response.json();
+          assert.equal(result.order.status, 'COMPLETED');
+          assert.ok(result.acceptance.externalReference);
+          JS
+      - if: failure()
+        run: docker compose -f compose.demo.yaml logs
+      - if: always()
+        run: docker compose -f compose.demo.yaml down

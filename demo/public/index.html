@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7f4">
+  <title>Business Automation Lab #1 — demo zamówień</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/demo.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell topbar">
+      <a class="brand" href="/">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        Business Automation Lab
+      </a>
+      <nav aria-label="Nawigacja">
+        <a href="#korzysci">Korzyści</a>
+        <button type="button" class="quiet" id="reset">Nowa prezentacja</button>
+      </nav>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="intro" aria-labelledby="headline">
+      <div>
+        <p class="eyebrow"><span aria-hidden="true"></span> DEMO PROCESU ZAMÓWIEŃ</p>
+        <h1 id="headline">Od zamówienia<br>do <em>magazynu.</em></h1>
+        <p class="lead">Wybierz sytuację i zobacz, jak sklep, automatyzacja i magazyn reagują na to samo zamówienie.</p>
+      </div>
+      <div class="intro-aside">
+        <div class="illustration" aria-hidden="true"><span></span><i></i><b></b></div>
+        <p><span class="signal" aria-hidden="true"></span> Środowisko demonstracyjne</p>
+        <small>Fikcyjne dane · rzeczywiste statusy</small>
+      </div>
+    </section>
+
+    <section class="scenarios" aria-labelledby="scenarios-heading">
+      <h2 id="scenarios-heading">Wybierz scenariusz</h2>
+      <div class="scenario-list" role="group" aria-labelledby="scenarios-heading">
+        <button type="button" data-scenario="success" aria-pressed="true"><strong>Poprawne zamówienie</strong><small>Sprawna obsługa</small></button>
+        <button type="button" data-scenario="duplicate" aria-pressed="false"><strong>Duplikat</strong><small>Dwa zgłoszenia, jedno zamówienie</small></button>
+        <button type="button" data-scenario="retry" aria-pressed="false"><strong>Chwilowa awaria</strong><small>Automatyczne ponowienie</small></button>
+        <button type="button" data-scenario="failure" aria-pressed="false"><strong>Trwała awaria</strong><small>Zgłoszenie do sprawdzenia</small></button>
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <div><h2>Przebieg zamówienia</h2><p id="scenario-description"></p></div>
+      <button type="button" class="primary" id="run">Uruchom scenariusz <span aria-hidden="true">→</span></button>
+    </div>
+    <p id="notice" class="notice" role="status" hidden></p>
+
+    <section class="flow" aria-label="Trzy obszary procesu">
+      <article class="stage">
+        <div class="stage-top"><div class="stage-icon shop" aria-hidden="true"></div><span class="chip" id="shop-state">Oczekuje</span></div>
+        <h3>Sklep internetowy</h3>
+        <p>Przekazuje zamówienie z koszyka.</p>
+        <div class="detail">
+          <div class="detail-label">Koszyk demonstracyjny</div>
+          <div class="detail-value">Organizer biurkowy <span>149,00 zł</span></div>
+          <small id="shop-detail">1 szt. · fikcyjny zakup</small>
+        </div>
+      </article>
+      <article class="stage automation">
+        <div class="stage-top"><div class="stage-icon core" aria-hidden="true"></div><span class="chip" id="automation-state">Oczekuje</span></div>
+        <h3>Centrum automatyzacji</h3>
+        <p>Rozpoznaje duplikaty i zarządza próbami.</p>
+        <div class="detail">
+          <div class="detail-label">Status zamówienia</div>
+          <div class="detail-value" id="order-status">Oczekuje na zamówienie</div>
+          <small id="retry-detail">Tutaj zobaczysz postęp obsługi.</small>
+        </div>
+      </article>
+      <article class="stage">
+        <div class="stage-top"><div class="stage-icon warehouse" aria-hidden="true"></div><span class="chip" id="partner-state">Oczekuje</span></div>
+        <h3>Magazyn</h3>
+        <p>Symulowany system odbioru zamówień.</p>
+        <div class="detail">
+          <div class="detail-label">Potwierdzenie przyjęcia</div>
+          <div class="detail-value" id="partner-detail">Oczekuje na przekazanie</div>
+          <small id="partner-reference"></small>
+        </div>
+      </article>
+    </section>
+
+    <section class="events" aria-labelledby="events-heading">
+      <div class="events-heading"><h2 id="events-heading">Historia zdarzeń</h2><span id="event-count">0 zdarzeń</span></div>
+      <p class="empty" id="events-empty">Uruchom scenariusz, aby zobaczyć zdarzenia zamówienia.</p>
+      <ol id="event-list" aria-live="polite"></ol>
+    </section>
+
+    <section class="benefits" id="korzysci" aria-labelledby="benefits-heading">
+      <h2 id="benefits-heading">Co zyskuje Twój zespół?</h2>
+      <div>
+        <article><h3>Mniej podwójnej pracy</h3><p>Powtórne zgłoszenie prowadzi do tego samego zamówienia. Magazyn dostaje jedno przyjęcie.</p></article>
+        <article><h3>Mniej ręcznych ponowień</h3><p>Po chwilowej awarii system podejmuje próbę sam. Trwały błąd wskazuje sprawę do sprawdzenia.</p></article>
+        <article><h3>Jasny przebieg obsługi</h3><p>Status i historia prób mówią, co już się udało i gdzie potrzebna jest reakcja.</p></article>
+      </div>
+    </section>
+  </main>
+  <footer class="shell footer">Business Automation Lab #1 <span>Demo na fikcyjnych danych</span></footer>
+</body>
+</html>

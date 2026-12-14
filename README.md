@@ -2,6 +2,10 @@
 
 This learning project accepts orders over HTTP, stores them in PostgreSQL and sends them to a simulated partner. Express handles HTTP, Zod validates input and Prisma manages database access. The order API uses a shared API key. Run the lab locally with fictional data.
 
+## Interactive client demo
+
+The Polish-language demo walks through a successful order, a duplicate, a temporary failure with automatic retry, and a permanent failure. It uses the Lab API and a separate demonstration database. [Run and stop the demo](demo/README.md)
+
 ## Start the lab
 
 Use Node.js 24.22.1 (see [.nvmrc](.nvmrc)) or a later 24.x patch, npm 11 and Docker with Compose v2. Installation needs access to npm, the Prisma engine download and the Docker registry. The API uses port 3000 and the database uses 127.0.0.1:55432.

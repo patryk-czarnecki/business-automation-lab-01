@@ -25,7 +25,8 @@
     "db:up": "docker compose up -d --wait",
     "db:down": "docker compose down",
     "test:unit": "node --test tests/unit/*.test.js",
-    "test:integration": "node scripts/test-integration.js"
+    "test:integration": "node scripts/test-integration.js",
+    "demo:start": "node demo/server.js"
   },
   "private": true,
   "dependencies": {
