@@ -19,6 +19,12 @@ export function createDemoGateway({ apiUrl, apiKey, prisma }) {
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; form-action 'none'",
     });
+    const hosts = req.headersDistinct.host;
+    const match = hosts?.length === 1 &&
+      /^(?:localhost|127\.0\.0\.1|\[::1\])(?::([1-9][0-9]{0,4}))?$/i.exec(hosts[0]);
+    if (!match || (match[1] && Number(match[1]) > 65_535)) {
+      return res.status(400).json({ message: "Niedozwolony adres demo." });
+    }
     next();
   });
 

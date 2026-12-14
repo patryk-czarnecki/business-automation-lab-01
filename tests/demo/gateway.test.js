@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { execFile } from "node:child_process";
+import { request as httpRequest } from "node:http";
+import { promisify } from "node:util";
 import assert from "node:assert/strict";
 import { test, before, after } from "node:test";
 
@@ -55,6 +58,53 @@ test("serves the Polish interface and keeps the backend key on the server", asyn
   assert.ok(!html.includes(key) && !script.includes(key));
   assert.equal((await fetch(base + "/api/orders")).status, 404);
   assert.equal((await request("/presentations", "POST", {})).status, 403);
+});
+
+function statusWithHost(path, { method = "GET", headers = [] } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(base + path, { method, headers, setHost: false }, res => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("only loopback Host headers can reach the interface and demo actions", async () => {
+  for (const host of ["localhost", "localhost:4173", "127.0.0.1:8417", "[::1]:4173"]) {
+    assert.equal(await statusWithHost("/", { headers: ["Host", host] }), 200, host);
+  }
+  for (const headers of [
+    [], ["Host", "example.test", "X-Forwarded-Host", "localhost"],
+    ["Host", "localhost.example.test"], ["Host", "localhost:65536"],
+    ["Host", "localhost", "Host", "example.test"],
+  ]) {
+    assert.equal(await statusWithHost("/", { headers }), 400);
+    assert.equal(await statusWithHost("/demo-api" + scenarioPath("success"), {
+      method: "POST", headers: [...headers, "X-Demo-Action", "1"],
+    }), 400);
+  }
+  assert.equal((await request(scenarioPath("success"))).body, null);
+});
+
+test("the demo entry point rejects other databases and separate backend overrides", async () => {
+  const valid = "postgresql://lab:test-only@postgres:5432/business_lab_demo";
+  const runNode = promisify(execFile);
+  for (const [options, message] of [
+    [{ DATABASE_URL: "postgresql://lab:test-only@localhost:5432/business_lab_demo" }, /dedicated PostgreSQL/],
+    [{ DATABASE_URL: "postgresql://lab:test-only@postgres:5432/business_lab" }, /dedicated PostgreSQL/],
+    [{ DATABASE_URL: valid + "?host=elsewhere" }, /dedicated PostgreSQL/],
+    [{ DATABASE_URL: valid, DEMO_API_URL: "http://127.0.0.1:3000" }, /overrides are unsupported/],
+    [{ DATABASE_URL: valid, DEMO_DATABASE_URL: database.href }, /overrides are unsupported/],
+  ]) {
+    const env = { ...process.env };
+    delete env.DEMO_API_URL;
+    delete env.DEMO_DATABASE_URL;
+    await assert.rejects(runNode(process.execPath, ["demo/server.js"], {
+      env: { ...env, ...options }, timeout: 5000,
+    }), error => error.code === 1 && message.test(error.stderr));
+  }
 });
 
 test("the normal demo records a real successful attempt and a partner acceptance", async () => {

@@ -17,7 +17,9 @@ Potrzebujesz Docker Engine z Compose v2, wolnego portu 4173 i dostępu do rejest
 
 3. Otwórz `http://127.0.0.1:4173`.
 
-Compose używa oddzielnego projektu `business-lab-demo` i wolumenu `demo_data`. Migracje wykonują się przed startem backendu. Jedyny port opublikowany na hoście to port interfejsu na adresie zwrotnym. PostgreSQL i API są dostępne dla usług Compose wewnątrz ich sieci. Bramka przekazuje klucz do wewnętrznego API i odczytuje ograniczony zakres danych demonstracyjnych z tej samej bazy.
+Demo jest wspierane wyłącznie w tym zestawie Docker Compose. Projekt `business-lab-demo` używa osobnego wolumenu `demo_data` i bazy `business_lab_demo`. Migracje wykonują się przed startem demo. Bramka, API i worker korzystają z jednego połączenia konfiguracyjnego PostgreSQL w tym samym procesie. Bramka wywołuje wewnętrzne API przez HTTP na porcie zwrotnym wybranym przy starcie. Jedynym portem opublikowanym na hoście jest port interfejsu. Wartości `DEMO_API_URL` i `DEMO_DATABASE_URL` z wcześniejszej instrukcji nie są już obsługiwane.
+
+Bramka przyjmuje żądania z nagłówkiem `Host` wskazującym na `localhost`, `127.0.0.1` lub `[::1]`, również z portem. W przeglądarce użyj takiego adresu także podczas pokazu przez tunel SSH.
 
 ### Kolejna prezentacja i zatrzymanie
 
@@ -45,18 +47,6 @@ ssh -N -L 4173:127.0.0.1:4173 konto@prywatny-serwer
 ```
 
 Otwórz lokalnie `http://127.0.0.1:4173`. Tunel jest granicą dostępu do demo. Bramka jest przeznaczona do pokazu w prywatnym środowisku.
-
-### Uruchomienie z kodu bez Dockera
-
-Użyj osobnego klastra PostgreSQL z pustą bazą `business_lab_demo`. Po `npm ci` ustaw w terminalu backendu `DATABASE_URL` na tę bazę oraz `ORDER_API_KEY` na prywatny klucz. Uruchom:
-
-```sh
-npm run prisma:generate
-npm run db:migrate
-npm start
-```
-
-W drugim terminalu ustaw `DEMO_DATABASE_URL` na tę samą odizolowaną bazę i przekaż identyczny `ORDER_API_KEY`. Uruchom `npm run demo:start`. Bramka domyślnie łączy się z API na `http://127.0.0.1:3000` i nasłuchuje na `127.0.0.1:4173`. Zatrzymaj oba procesy przez Ctrl+C.
 
 ### Testy
 
