@@ -1,13 +1,13 @@
-# Interaktywne demo zamówień
+# Interactive order demo
 
-Demo pokazuje sklep, centrum automatyzacji i symulowany magazyn. Każdy scenariusz wysyła żądania do API Lab #1. Historia prób i potwierdzenie magazynu pochodzą z bazy PostgreSQL. Zamówienia zawierają wyłącznie dane przykładowe.
+The demo shows an online shop, an automation centre and a simulated warehouse. Each scenario sends requests to the Lab #1 API. The attempt history and warehouse confirmation come from PostgreSQL. All orders use sample data.
 
-## Uruchomienie lokalne z Docker Compose
+## Run locally with Docker Compose
 
-Potrzebujesz Docker Engine z Compose v2, wolnego portu 4173 i dostępu do rejestrów używanych podczas budowania obrazu. Uruchom polecenia z katalogu repozytorium.
+You need Docker Engine with Compose v2, a free port 4173 and access to the registries used during the image build. Run the commands from the repository directory.
 
-1. Skopiuj `.env.demo.example` do `.env.demo`, jeśli plik jeszcze nie istnieje. Ustaw `DEMO_DB_PASSWORD` i `ORDER_API_KEY` na dwie różne, losowe wartości w zapisie szesnastkowym. Na Linuksie lub macOS możesz wygenerować każdą wartość poleceniem `openssl rand -hex 32`. Zachowaj plik lokalnie.
-2. Zbuduj obraz i uruchom usługi.
+1. Copy `.env.demo.example` to `.env.demo` if the file does not already exist. Set `DEMO_DB_PASSWORD` and `ORDER_API_KEY` to two different random hexadecimal values. On Linux or macOS, you can generate each value with `openssl rand -hex 32`. Keep the file local.
+2. Build the image and start the services.
 
    ```sh
    docker compose --env-file .env.demo -f compose.demo.yaml build migrate
@@ -15,39 +15,39 @@ Potrzebujesz Docker Engine z Compose v2, wolnego portu 4173 i dostępu do rejest
    docker compose --env-file .env.demo -f compose.demo.yaml ps
    ```
 
-3. Otwórz `http://127.0.0.1:4173`.
+3. Open `http://127.0.0.1:4173`.
 
-Demo jest wspierane wyłącznie w tym zestawie Docker Compose. Projekt `business-lab-demo` używa osobnego wolumenu `demo_data` i bazy `business_lab_demo`. Migracje wykonują się przed startem demo. Bramka, API i worker korzystają z jednego połączenia konfiguracyjnego PostgreSQL w tym samym procesie. Bramka wywołuje wewnętrzne API przez HTTP na porcie zwrotnym wybranym przy starcie. Jedynym portem opublikowanym na hoście jest port interfejsu. Wartości `DEMO_API_URL` i `DEMO_DATABASE_URL` z wcześniejszej instrukcji nie są już obsługiwane.
+This Docker Compose stack is the only supported way to run the demo. The `business-lab-demo` project uses a dedicated `demo_data` volume and a `business_lab_demo` database. Migrations run before the demo starts. The gateway, API and worker share one PostgreSQL connection configuration and run in the same process. The gateway calls the internal API over HTTP on a loopback port selected at startup. The interface port is the only port published on the host. The `DEMO_API_URL` and `DEMO_DATABASE_URL` settings from the previous instructions are no longer supported.
 
-Bramka przyjmuje żądania z nagłówkiem `Host` wskazującym na `localhost`, `127.0.0.1` lub `[::1]`, również z portem. W przeglądarce użyj takiego adresu także podczas pokazu przez tunel SSH.
+The gateway accepts requests with a `Host` header of `localhost`, `127.0.0.1` or `[::1]`, optionally followed by a port. Use one of these addresses in the browser when presenting through an SSH tunnel as well.
 
-### Kolejna prezentacja i zatrzymanie
+### Start a new presentation and stop the demo
 
-Kliknij **Nowa prezentacja**, aby rozpocząć z nowym identyfikatorem. Zamówienia z poprzednich prezentacji pozostają w bazie. Każdy scenariusz ma jedno zamówienie w ramach prezentacji. Ponowienie zgłoszenia używa tego samego identyfikatora, a scenariusz duplikatu wysyła ten sam zakup dwukrotnie i pokazuje faktyczne potwierdzenie deduplikacji.
+Click **Nowa prezentacja** (New presentation) to start with a new identifier. Orders from previous presentations stay in the database. Each scenario has one order per presentation. Resubmitting uses the same identifier. The duplicate scenario submits the same purchase twice and shows the actual confirmation that it was deduplicated.
 
-| Scenariusz | Oczekiwany przebieg |
+| Scenario | Expected behaviour |
 | --- | --- |
-| Poprawne zamówienie | Jedna udana próba i jedno potwierdzenie magazynu. |
-| Duplikat | Dwa żądania sklepu zwracają jedno zamówienie. Magazyn przyjmuje je raz. |
-| Chwilowa awaria | Pierwsza próba zgłasza błąd. Worker podejmuje próbę po upływie ustawionego terminu, zwykle po około 30–40 sekundach. Zostaw aplikację uruchomioną podczas pokazu. |
-| Trwała awaria | Zamówienie pozostaje odrzucone i widoczne jako wymagające uwagi. Termin kolejnej próby jest pusty. |
+| Successful order | One successful attempt and one warehouse confirmation. |
+| Duplicate | Two shop requests return the same order. The warehouse accepts it once. |
+| Temporary failure | The first attempt reports an error. The worker retries when the scheduled time arrives, usually after about 30–40 seconds. Keep the application running during the presentation. |
+| Permanent failure | The order remains rejected and is shown as requiring attention. The next retry time is empty. |
 
-Zatrzymaj usługi, zachowując dane w wolumenie:
+Stop the services and keep the data in the volume.
 
 ```sh
 docker compose --env-file .env.demo -f compose.demo.yaml down
 ```
 
-### Prywatny serwer Ubuntu
+### Private Ubuntu server
 
-Na serwerze z Docker Engine użyj tych samych poleceń. Uruchamiaj po jednej instancji backendu i workera. Port pozostaje dostępny tylko na `127.0.0.1` serwera. Na komputerze prezentera otwórz tunel SSH i pozostaw go aktywnego podczas pokazu:
+Use the same commands on a server with Docker Engine. Run a single instance of the backend and worker. The port remains accessible only on the server's `127.0.0.1` address. Open an SSH tunnel on the presenter's computer and keep it active during the demo.
 
 ```sh
 ssh -N -L 4173:127.0.0.1:4173 konto@prywatny-serwer
 ```
 
-Otwórz lokalnie `http://127.0.0.1:4173`. Tunel jest granicą dostępu do demo. Bramka jest przeznaczona do pokazu w prywatnym środowisku.
+Open `http://127.0.0.1:4173` locally. The tunnel controls access to the demo. The gateway is intended for presentations in a private environment.
 
-### Testy
+### Tests
 
-`npm test` zawiera testy istniejącego API i bramki demo na bazie testowej. Test chwilowej awarii ustawia termin próby w przeszłości w bazie testowej i uruchamia właściwego workera. Osobny job GitHub Actions buduje zestaw Compose i przechodzi scenariusz poprawnego zamówienia przez HTTP.
+`npm test` runs tests for the existing API and the demo gateway against a test database. The temporary failure test sets the retry time in the past in the test database and runs the actual worker. A separate GitHub Actions job builds the Compose stack and runs the successful order scenario over HTTP.
