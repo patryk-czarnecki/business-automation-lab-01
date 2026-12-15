@@ -34,7 +34,10 @@ try {
   created = true;
   await run(["node_modules/prisma/build/index.js", "generate", "--config", "prisma7.config.ts"]);
   await run(["node_modules/prisma/build/index.js", "migrate", "deploy", "--config", "prisma7.config.ts"]);
-  await run(["--test", "--test-timeout=30000", "tests/integration/orders.test.js"]);
+  await run([
+    "--test", "--test-timeout=30000", "--test-concurrency=1",
+    "tests/integration/orders.test.js", "tests/demo/gateway.test.js",
+  ]);
 } finally {
   try {
     if (created) await admin.query('DROP DATABASE "' + name + '" WITH (FORCE)');
